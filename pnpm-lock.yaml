@@ -17,6 +17,12 @@ importers:
 
   packages/core: {}
 
+  packages/web:
+    devDependencies:
+      '@atalvik/core':
+        specifier: workspace:*
+        version: link:../core
+
 packages:
 
   '@jridgewell/resolve-uri@3.1.3':
