@@ -111,6 +111,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
   let accountName: string | undefined
   let userEpoch = 0
   let acctEpoch = 0
+  let outstanding = 0 // keepalive bytes of exit requests not yet settled
   let lastPath: string | undefined
 
   const pattern = (given?: string): string => {
@@ -123,9 +124,8 @@ function build(o: WebOptions, env: ClientEnv): Client {
     return normalizePath(typeof p === 'string' ? p : env.path())
   }
 
-  const make = (name: string, actor: 'user' | 'system', path: string, props?: Props): AtalvikEvent => {
-    const { sessionId } = identity.touchSession()
-    const e: AtalvikEvent = { id: env.uuid(), name, ts: new Date(env.now()).toISOString(), actor, sessionId, path }
+  const make = (name: string, sessionId: string, path: string, props?: Props): AtalvikEvent => {
+    const e: AtalvikEvent = { id: env.uuid(), name, ts: new Date(env.now()).toISOString(), actor: 'user', sessionId, path }
     if (userId) e.userId = userId
     else Object.assign(e, identity.current())
     if (accountId) e.accountId = accountId
@@ -137,7 +137,10 @@ function build(o: WebOptions, env: ClientEnv): Client {
   }
 
   const arm = () => {
-    cancel ??= env.setTimer(() => void send(), DELAY)
+    cancel ??= env.setTimer(() => {
+      cancel = undefined
+      void send()
+    }, DELAY)
   }
   const send = (): Promise<void> => {
     if (cycle) return cycle
@@ -149,7 +152,11 @@ function build(o: WebOptions, env: ClientEnv): Client {
     const events = flight.map((x) => x.e)
     const run = async () => {
       try {
-        for (const g of splitBatches(events, 200_000, BATCH_MAX)) await sendBatch(transport, g)
+        for (const g of splitBatches(events, 200_000, BATCH_MAX)) {
+          await sendBatch(transport, g)
+          const done = new Set(g)
+          flight = flight.filter((x) => !done.has(x.e))
+        }
       } catch {}
     }
     return (cycle = run().then(() => {
@@ -166,11 +173,11 @@ function build(o: WebOptions, env: ClientEnv): Client {
     if (queue.length >= SEND_AT) void send()
     else arm()
   }
-  const emit = (name: string, actor: 'user' | 'system', path: string, props?: Props) => {
-    const isNew = identity.touchSession().isNew
+  const emit = (name: string, path: string, props?: Props) => {
+    const { sessionId, isNew } = identity.touchSession()
     const out = []
-    if (isNew) out.push(make('session_started', 'system', path))
-    out.push(make(name, actor, path, props))
+    if (isNew) out.push(make('session_started', sessionId, path))
+    out.push(make(name, sessionId, path, props))
     enqueue(...out)
   }
 
@@ -199,21 +206,22 @@ function build(o: WebOptions, env: ClientEnv): Client {
       const id = cleanId(raw)
       if (!id) return
       if (accountId && accountId !== id) acctEpoch++
+      const same = id === accountId
       accountId = id
       const n = cleanProps({ n: name })?.n
-      accountName = typeof n === 'string' ? n : undefined
+      if (name !== undefined || !same) accountName = typeof n === 'string' ? n : undefined
       if (site !== 'app') return
       for (const x of queue) if (x.acct === acctEpoch && !x.e.accountId) x.e.accountId = id
     },
     track(name, props) {
       if (!isValidName(name) || RESERVED.includes(name)) return
-      emit(name, 'user', pattern(), cleanProps(props))
+      emit(name, pattern(), cleanProps(props))
     },
     page(given) {
       const raw = env.path()
       if (raw === lastPath) return
       lastPath = raw
-      emit('page_viewed', 'user', pattern(given))
+      emit('page_viewed', pattern(given))
     },
     setConsent(granted) {
       identity.setConsent(!!granted)
@@ -227,20 +235,23 @@ function build(o: WebOptions, env: ClientEnv): Client {
     flushOnExit() {
       const pending = [...flight.filter((x) => !exited.has(x.e.id)), ...queue]
       const enc = new TextEncoder()
-      const chosen: Entry[] = []
-      let bytes = 0
+      const chosen: { x: Entry; size: number }[] = []
+      let bytes = outstanding
       for (const x of pending) {
         const size = enc.encode(JSON.stringify(x.e)).length + 1
-        if (bytes + size + ENVELOPE * Math.ceil((chosen.length + 1) / BATCH_MAX) > EXIT_BYTES) continue
-        bytes += size
-        chosen.push(x)
+        const head = chosen.length % BATCH_MAX ? 0 : ENVELOPE
+        if (bytes + size + head > EXIT_BYTES) break
+        bytes += size + head
+        chosen.push({ x, size })
       }
-      const set = new Set(chosen)
-      for (const x of chosen) if (flight.includes(x)) exited.add(x.e.id)
+      const set = new Set(chosen.map((c) => c.x))
+      for (const { x } of chosen) if (flight.includes(x)) exited.add(x.e.id)
       queue = queue.filter((x) => !set.has(x))
       for (let i = 0; i < chosen.length; i += BATCH_MAX) {
-        const events = chosen.slice(i, i + BATCH_MAX).map((x) => x.e)
-        void sendBatch(transport, events, { keepalive: true, retries: 0 })
+        const part = chosen.slice(i, i + BATCH_MAX)
+        const cost = ENVELOPE + part.reduce((a, c) => a + c.size, 0)
+        outstanding += cost
+        void sendBatch(transport, part.map((c) => c.x.e), { keepalive: true, retries: 0 }).then(() => (outstanding -= cost))
       }
     },
   }

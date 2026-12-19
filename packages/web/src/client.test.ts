@@ -173,6 +173,24 @@ describe('sending', () => {
   })
 })
 
+describe('send cycle', () => {
+  it('a timer firing mid-cycle does not stall later events', async () => {
+    const s = setup()
+    let release!: (r: Response) => void
+    s.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)))
+    s.client.track('a_b')
+    const f = s.client.flush()
+    s.client.track('c_d') // arms a timer while the cycle runs
+    s.fire() // fires mid-cycle: must not leave a stale handle
+    release(new Response('{}', { status: 200 }))
+    await f
+    await vi.waitFor(() => expect(s.timers.filter((t) => t.live)).toHaveLength(1))
+    s.fire()
+    await vi.waitFor(() => expect(s.fetchMock).toHaveBeenCalledTimes(2))
+    expect(s.sent().map((e) => e.name)).toEqual(['session_started', 'a_b', 'c_d'])
+  })
+})
+
 describe('events', () => {
   it('first event of a session is preceded by session_started with the same sessionId', async () => {
     const s = setup()
@@ -181,7 +199,7 @@ describe('events', () => {
     await s.client.flush()
     const ev = s.sent()
     expect(ev.map((e) => e.name)).toEqual(['session_started', 'a_b', 'c_d'])
-    expect(ev[0].actor).toBe('system')
+    expect(ev.map((e) => e.actor)).toEqual(['user', 'user', 'user'])
     expect(ev[0].sessionId).toBe(ev[1].sessionId)
     expect(ev[1].props).toEqual({ plan: 'pro' })
     expect(ev[1].anonymousId).toBeTruthy()
@@ -275,6 +293,32 @@ describe('events', () => {
 })
 
 describe('account', () => {
+  it('session_started is first after setAccount and carries accountName', async () => {
+    const s = setup()
+    s.client.setAccount('acc_1', 'Acme')
+    s.client.track('a_b')
+    await s.client.flush()
+    expect(s.sent().map((e) => [e.name, e.accountName])).toEqual([['session_started', 'Acme'], ['a_b', undefined]])
+  })
+
+  it('keeps the pending name when the same account is set again without one', async () => {
+    const s = setup()
+    s.client.setAccount('acc_1', 'Acme')
+    s.client.setAccount('acc_1')
+    s.client.track('a_b')
+    await s.client.flush()
+    expect(s.sent()[0].accountName).toBe('Acme')
+  })
+
+  it('drops the pending name when the account changes without a new one', async () => {
+    const s = setup()
+    s.client.setAccount('acc_1', 'Acme')
+    s.client.setAccount('acc_2')
+    s.client.track('a_b')
+    await s.client.flush()
+    expect(s.sent().every((e) => e.accountName === undefined)).toBe(true)
+  })
+
   it('accountName goes only on the first event after setAccount; accountId on all', async () => {
     const s = setup()
     s.client.track('a_b')
@@ -537,10 +581,50 @@ describe('flushOnExit', () => {
     expect(total).toBeGreaterThan(50_000)
     expect(s.fetchMock.mock.calls.length).toBeGreaterThan(1)
     for (const b of s.bodies()) expect(b.events.length).toBeLessThanOrEqual(50)
-    const first = new Set(s.sent().map((e) => e.id))
+  })
+
+  it('does not resend delivered groups of a multi-batch cycle', async () => {
+    const s = setup()
+    let release!: (r: Response) => void
+    let n = 0
+    s.fetchMock.mockImplementation(() => {
+      n++
+      if (n === 1) return new Promise<Response>((r) => (release = r))
+      return n === 2 ? Promise.resolve(new Response('{}', { status: 200 })) : new Promise<Response>(() => {})
+    })
+    s.client.track('a_b')
+    void s.client.flush()
+    for (let i = 0; i < 120; i++) s.client.track('n_x', { i })
+    release(new Response('{}', { status: 200 }))
+    await vi.waitFor(() => expect(s.fetchMock).toHaveBeenCalledTimes(3))
     s.fetchMock.mockClear()
-    s.client.flushOnExit() // the remainder goes next, nothing repeated
-    expect(s.sent().length).toBeGreaterThan(0)
-    expect(s.sent().some((e) => first.has(e.id))).toBe(false)
+    s.client.flushOnExit()
+    const is = s.sent().map((e) => e.props?.i)
+    expect(is).toHaveLength(70)
+    expect(Math.min(...is)).toBe(50)
+  })
+
+  it('counts exit bytes still outstanding and releases them as requests settle', async () => {
+    const s = setup()
+    const open: ((r: Response) => void)[] = []
+    let n = 0
+    s.fetchMock.mockImplementation(() => new Promise<Response>((r) => void (n++ ? open.push(r) : 0)))
+    s.client.track('a_b')
+    void s.client.flush() // first request hangs for good
+    const big = 'x'.repeat(200)
+    for (let i = 0; i < 400; i++) s.client.track('m_x', { t: big })
+    s.fetchMock.mockClear()
+    s.client.flushOnExit()
+    const bytes = () => s.fetchMock.mock.calls.reduce((a, c) => a + new TextEncoder().encode(String(c[1]?.body)).length, 0)
+    const first = bytes()
+    expect(first).toBeGreaterThan(50_000)
+    s.fetchMock.mockClear()
+    s.client.flushOnExit() // second call before the first settles
+    expect(s.fetchMock).not.toHaveBeenCalled()
+    open.forEach((r) => r(new Response('{}', { status: 200 })))
+    await new Promise((r) => setTimeout(r, 0))
+    s.client.flushOnExit()
+    expect(s.fetchMock).toHaveBeenCalled()
+    expect(bytes()).toBeLessThanOrEqual(60_000)
   })
 })
