@@ -218,6 +218,14 @@ describe('track and flush', () => {
     expect(s.events()[0]).toMatchObject({ name: 'a_b', userId: 'usr_1', props: { plan: 'pro' }, ts: '2026-01-01T00:00:00.000Z' })
   })
 
+  it('drops an appVersion that looks like an email address', async () => {
+    const s = await serve()
+    const node = make(s.host, { appVersion: 'dev%40example.com' })
+    node.track({ name: 'a_b' })
+    await node.flush()
+    expect('appVersion' in s.events()[0]).toBe(false)
+  })
+
   it('trims appVersion to 64 characters', async () => {
     const s = await serve()
     const node = make(s.host, { appVersion: 'v'.repeat(100) })

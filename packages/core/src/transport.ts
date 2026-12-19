@@ -15,7 +15,7 @@ const DELAYS = [1000, 4000, 16000]
 export async function sendBatch(
   t: Transport,
   events: AtalvikEvent[],
-  opts: { keepalive?: boolean; retries?: number } = {},
+  opts: { keepalive?: boolean; retries?: number; cancelled?: () => boolean } = {},
 ): Promise<SendResult> {
   const n = events.length
   const failed = { accepted: 0, rejected: 0, failed: n }
@@ -26,6 +26,7 @@ export async function sendBatch(
   try {
     for (let i = 0; i <= retries; i++) {
       if (i) await t.sleep(DELAYS[Math.min(i, DELAYS.length) - 1]!)
+      if (opts.cancelled?.()) return failed
       const batch: Batch = { v: 1, sentAt: t.now().toISOString(), events }
       if (pub) batch.key = t.key
       const body = JSON.stringify(batch)
@@ -38,7 +39,7 @@ export async function sendBatch(
             ? { 'Content-Type': 'text/plain' }
             : { 'Content-Type': 'application/json', Authorization: `Bearer ${t.key}` },
           body,
-          ...(pub ? { credentials: 'omit' as const } : {}),
+          ...(pub ? { credentials: 'omit' as const, referrerPolicy: 'no-referrer' as const } : {}),
           signal: ctl.signal,
           ...(opts.keepalive ? { keepalive: true } : {}),
         })

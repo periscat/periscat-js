@@ -10,7 +10,7 @@ const API_PORT = Number(process.env.E2E_API_PORT ?? 47832)
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url))
 
 type Mode = 'ok' | 'error' | 'drop' | 'hang'
-const state = { mode: 'ok' as Mode, batches: [] as { body: string; bytes: number; cookie: string | undefined }[], options: 0 }
+const state = { mode: 'ok' as Mode, batches: [] as { body: string; bytes: number; cookie: string | undefined; referer: string | undefined }[], options: 0 }
 const sockets = new Set<Socket>()
 
 const text = (res: ServerResponse, status: number, body: string | Buffer, type: string, headers: Record<string, string> = {}) => {
@@ -40,7 +40,7 @@ const api = createServer(async (req, res) => {
   }
   if (path === '/v1/events' && req.method === 'POST') {
     const buf = await read(req)
-    state.batches.push({ body: buf.toString('utf8'), bytes: buf.length, cookie: req.headers.cookie })
+    state.batches.push({ body: buf.toString('utf8'), bytes: buf.length, cookie: req.headers.cookie, referer: req.headers.referer })
     if (state.mode === 'drop') return void req.socket.destroy()
     if (state.mode === 'hang') return
     if (state.mode === 'error') return text(res, 500, '{}', 'application/json', cors)

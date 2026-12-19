@@ -1,6 +1,7 @@
 import {
   cleanId,
   cleanProps,
+  cleanText,
   isValidName,
   normalizeHost,
   sendBatch,
@@ -84,7 +85,7 @@ function build(options: NodeOptions): AtalvikNode {
     return { track() {}, flush: () => Promise.resolve({ ...NONE }) }
   }
   const appVersion = opt('appVersion')
-  const version = typeof appVersion === 'string' ? appVersion.slice(0, 64) : undefined
+  const version = cleanText(appVersion, 64)
   const timeout = opt('timeoutMs')
   const transport: Transport = {
     url: normalizeHost(opt('host')) + '/v1/events',

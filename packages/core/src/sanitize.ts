@@ -11,6 +11,14 @@ export function cleanId(id: unknown): string | undefined {
   return typeof s === 'string' && s.trim() !== '' && s.length <= 128 && !s.includes('@') ? s : undefined
 }
 
+/** Text kept as a value: cut to `max`, or undefined when it looks like an email address (also `%40`-encoded) or a JWT. */
+export function cleanText(v: unknown, max = 200): string | undefined {
+  if (typeof v !== 'string') return undefined
+  const head = v.slice(0, 1000)
+  if (EMAIL.test(head.replace(/%40/gi, '@')) || JWT.test(head)) return undefined
+  return head.slice(0, max)
+}
+
 export function cleanProps(props: unknown): Props | undefined {
   const out: Props = {}
   let n = 0
@@ -26,9 +34,8 @@ export function cleanProps(props: unknown): Props | undefined {
         continue
       }
       if (typeof v === 'string') {
-        const head = v.slice(0, 1000)
-        if (EMAIL.test(head) || JWT.test(head)) continue
-        v = head.slice(0, 200)
+        v = cleanText(v)
+        if (v === undefined) continue
       } else if (typeof v === 'number' ? !isFinite(v) : typeof v !== 'boolean') continue
       out[k] = v as Props[string]
       n++
@@ -40,7 +47,17 @@ export function cleanProps(props: unknown): Props | undefined {
 }
 
 export function normalizePath(path: string): string {
-  const segs = String(path).split(/[?#]/)[0]!.split('/').filter(Boolean).map((raw) => {
+  const hashless = String(path).split('#')[0]!
+  let end = hashless.length
+  for (let i = hashless.indexOf('?'); i >= 0; i = hashless.indexOf('?', i + 1)) {
+    // a "?" ending a route parameter (`:lang?`) marks it optional; any other one starts the query
+    const segment = hashless.slice(hashless.lastIndexOf('/', i - 1) + 1, i)
+    if (/^:\w+$/.test(segment) && (i + 1 === hashless.length || hashless[i + 1] === '/')) continue
+    end = i
+    break
+  }
+  const segs = hashless.slice(0, end).split('/').filter(Boolean).map((seg) => {
+    const raw = seg.replace(/^(:\w+)\?$/, '$1')
     let d = raw
     try {
       d = decodeURIComponent(raw)

@@ -1,6 +1,7 @@
 import {
   cleanId,
   cleanProps,
+  cleanText,
   isValidName,
   normalizeHost,
   normalizePath,
@@ -91,7 +92,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     warn('privacy signal detected, disabled')
     return NOOP
   }
-  const appVersion = typeof o.appVersion === 'string' ? o.appVersion.slice(0, 64) : undefined
+  const appVersion = cleanText(o.appVersion, 64)
   const routePattern = o.routePattern
   const transport: Transport = {
     url: normalizeHost(o.host) + '/v1/events',
@@ -116,6 +117,8 @@ function build(o: WebOptions, env: ClientEnv): Client {
   let acctEpoch = 0
   let outstanding = 0 // keepalive bytes of exit requests not yet settled
   let lastPath: string | undefined
+  let consented = o.consent === true // public site: a stored identifier is in effect
+  let withdrawals = 0 // bumped when consent is withdrawn; sends started earlier stop
 
   const pattern = (given?: string): string => {
     let p = given
@@ -153,10 +156,13 @@ function build(o: WebOptions, env: ClientEnv): Client {
     flight = queue
     queue = []
     const events = flight.map((x) => x.e)
+    const started = withdrawals
+    const cancelled = () => started !== withdrawals
     const run = async () => {
       try {
         for (const g of splitBatches(events, 200_000, BATCH_MAX)) {
-          await sendBatch(transport, g)
+          if (cancelled()) break
+          await sendBatch(transport, g, { cancelled })
           const done = new Set(g)
           flight = flight.filter((x) => !done.has(x.e))
         }
@@ -228,7 +234,18 @@ function build(o: WebOptions, env: ClientEnv): Client {
     },
     setConsent(granted) {
       identity.setConsent(!!granted)
-      if (site === 'public' && !granted) queue = queue.filter((x) => x.e.idMode !== 'stored')
+      if (site !== 'public') return
+      if (granted) consented = true
+      else if (consented) {
+        // everything pending was made under the stored identifier or session: drop it all and stop its retries
+        consented = false
+        withdrawals++
+        queue = []
+        flight = []
+        exited.clear()
+        cancel?.()
+        cancel = undefined
+      }
     },
     reset,
     async flush() {

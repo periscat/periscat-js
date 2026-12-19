@@ -3,7 +3,7 @@ import { expect, test, type APIRequestContext, type Page } from '@playwright/tes
 const API = `http://127.0.0.1:${process.env.E2E_API_PORT ?? '47832'}`
 
 interface Received {
-  batches: { body: string; bytes: number; cookie?: string }[]
+  batches: { body: string; bytes: number; cookie?: string; referer?: string }[]
   options: number
 }
 const received = async (request: APIRequestContext) => (await (await request.get(`${API}/received`)).json()) as Received
@@ -103,6 +103,16 @@ for (const mode of ['error', 'drop']) {
     expect(errors).toEqual([])
   })
 }
+
+// the page sets referrer policy unsafe-url and its URL has query parameters, so any Referer would carry them
+test('sends no Referer even when the page policy is unsafe-url', async ({ page, request }) => {
+  await open(page, '&utm_source=mail&token=secret-value')
+  await flush(page)
+  const r = await received(request)
+  expect(await page.evaluate(() => document.referrer === '' && location.search.includes('token='))).toBe(true)
+  expect(r.batches.length).toBeGreaterThan(0)
+  expect(r.batches.map((b) => b.referer)).toEqual(r.batches.map(() => undefined))
+})
 
 test('sends no preflight request and no cookie', async ({ page, request }) => {
   const methods: string[] = []

@@ -512,13 +512,93 @@ describe('consent', () => {
     expect(ev.every((e) => e.idMode === 'memory')).toBe(true)
   })
 
-  it('public: keeps queued events with a userId when consent is withdrawn', async () => {
+  it('public: withdrawing consent also drops queued identified events, which carry the stored session', async () => {
     const s = setup({ consent: true })
     s.client.identify('usr_1')
     s.client.track('a_b')
     s.client.setConsent(false)
     await s.client.flush()
+    expect(s.fetchMock).not.toHaveBeenCalled()
+    s.client.track('c_d')
+    await s.client.flush()
+    expect(s.sent().map((e) => e.name)).toEqual(['session_started', 'c_d'])
+    expect(s.sent().every((e) => e.idMode === 'memory' || e.userId === 'usr_1')).toBe(true)
+  })
+
+  it('public: withdrawing consent stops the retries of a batch in flight', async () => {
+    const gates: (() => void)[] = []
+    const s = setup({ consent: true }, { sleep: () => new Promise<void>((r) => gates.push(r)) })
+    s.fetchMock.mockImplementation(async () => new Response('', { status: 503 }))
+    s.client.track('a_b')
+    const p = s.client.flush()
+    await vi.waitFor(() => expect(gates).toHaveLength(1)) // first attempt failed, waiting to retry
+    s.client.setConsent(false)
+    gates.forEach((g) => g())
+    await p
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('public: withdrawing consent skips the batches of the cycle that had not started', async () => {
+    const s = setup({ consent: true })
+    let release!: () => void
+    s.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = () => r(new Response('{}', { status: 200 })))))
+    for (let i = 0; i < 20; i++) s.client.track('a_b') // starts cycle 1 (20 events)
+    for (let i = 0; i < 120; i++) s.client.track('c_d') // waits behind cycle 1
+    const held: (() => void)[] = []
+    s.fetchMock.mockImplementation(() => new Promise<Response>((r) => held.push(() => r(new Response('{}', { status: 200 })))))
+    release()
+    await vi.waitFor(() => expect(s.fetchMock).toHaveBeenCalledTimes(2)) // cycle 2, first of three batches
+    s.client.setConsent(false)
+    held.forEach((h) => h())
+    await new Promise((r) => setTimeout(r, 10))
+    expect(s.fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('public: after withdrawing consent, flushOnExit does not resend what was in flight', async () => {
+    const s = setup({ consent: true })
+    s.fetchMock.mockImplementationOnce(() => new Promise<Response>(() => {}))
+    s.client.track('a_b')
+    void s.client.flush()
+    s.client.track('b_c')
+    s.fetchMock.mockClear()
+    s.client.setConsent(false)
+    s.client.flushOnExit()
+    expect(s.fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('public: events tracked after withdrawing consent are sent, with a memory id', async () => {
+    const s = setup({ consent: true })
+    s.client.track('a_b')
+    s.client.setConsent(false)
+    s.client.track('c_d')
+    s.client.flushOnExit()
+    expect(s.sent().map((e) => e.name)).toEqual(['session_started', 'c_d'])
+    expect(s.sent().every((e) => e.idMode === 'memory')).toBe(true)
+  })
+
+  it('app: setConsent(false) changes nothing', async () => {
+    const s = setup({ site: 'app' })
+    s.client.identify('usr_1')
+    s.client.track('a_b')
+    s.client.setConsent(false)
+    await s.client.flush()
     expect(s.sent().map((e) => e.name)).toEqual(['session_started', 'a_b'])
+    expect(s.sent().every((e) => e.userId === 'usr_1')).toBe(true)
+  })
+
+  it('public: setConsent(false) without consent in effect keeps the queue', async () => {
+    const s = setup()
+    s.client.track('a_b')
+    s.client.setConsent(false)
+    await s.client.flush()
+    expect(s.sent().map((e) => e.name)).toEqual(['session_started', 'a_b'])
+  })
+
+  it('appVersion goes through the text filter', async () => {
+    const s = setup({ appVersion: 'dev%40example.com' })
+    s.client.track('a_b')
+    await s.client.flush()
+    expect(s.sent().every((e) => e.appVersion === undefined)).toBe(true)
   })
 })
 

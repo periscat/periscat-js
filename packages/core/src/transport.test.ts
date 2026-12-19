@@ -46,6 +46,32 @@ describe('sendBatch', () => {
     expect(typeof body.sentAt).toBe('string')
   })
 
+  it('never sends the page URL in Referer from the browser', async () => {
+    const { t, fetch } = make(async () => reply(202, { accepted: 2, rejected: [] }))
+    await sendBatch(t, events)
+    expect(fetch.mock.calls[0]![1].referrerPolicy).toBe('no-referrer')
+  })
+
+  it('does not set a referrer policy in secret mode', async () => {
+    const { t, fetch } = make(async () => reply(202, {}), { mode: 'secret', key: 'atk_sec_test' })
+    await sendBatch(t, events)
+    expect('referrerPolicy' in fetch.mock.calls[0]![1]).toBe(false)
+  })
+
+  it('stops before the next retry once cancelled, and before the first attempt if already cancelled', async () => {
+    let cancelled = false
+    const { t, fetch, sleeps } = make(async () => {
+      cancelled = true
+      return reply(503)
+    })
+    expect(await sendBatch(t, events, { cancelled: () => cancelled })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(sleeps).toEqual([1000])
+    const again = make(async () => reply(202, {}))
+    expect(await sendBatch(again.t, events, { cancelled: () => true })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(again.fetch).not.toHaveBeenCalled()
+  })
+
   it('sends secret mode as json with bearer and no key in the body', async () => {
     const { t, fetch } = make(async () => reply(202, { accepted: 2, rejected: [] }), {
       mode: 'secret',

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { cleanId, cleanProps, isValidName, normalizePath } from './sanitize.ts'
+import { cleanId, cleanProps, cleanText, isValidName, normalizePath } from './sanitize.ts'
 
 test('isValidName', () => {
   expect(isValidName('venta_creada')).toBe(true)
@@ -65,4 +65,30 @@ test('cleanProps drops JWTs with a long first block and stays fast', () => {
   const t = Date.now()
   expect(cleanProps({ a: 'eyJ'.repeat(33334) })).toBeUndefined()
   expect(Date.now() - t).toBeLessThan(200)
+})
+
+test('cleanProps drops percent-encoded emails and stays linear', () => {
+  expect(cleanProps({ a: 'user%40example.com' })).toBeUndefined()
+  expect(cleanProps({ a: 'ask USER%40Example.COM now' })).toBeUndefined()
+  expect(cleanProps({ a: '50%40off' })).toEqual({ a: '50%40off' })
+  const t = Date.now()
+  expect(Object.keys(cleanProps({ a: '%40'.repeat(200000), b: 'a%40'.repeat(100000) })!)).toEqual(['a', 'b']) // not emails: kept, and fast
+  expect(Date.now() - t).toBeLessThan(200)
+})
+test('cleanText applies the same filter and cut', () => {
+  expect(cleanText('1.2.3', 64)).toBe('1.2.3')
+  expect(cleanText('v'.repeat(100), 64)).toBe('v'.repeat(64))
+  expect(cleanText('dev@example.com', 64)).toBeUndefined()
+  expect(cleanText('dev%40example.com', 64)).toBeUndefined()
+  expect(cleanText('eyJhbGciOi.eyJzdWIi.c2ln', 64)).toBeUndefined()
+  expect(cleanText(12, 64)).toBeUndefined()
+})
+test('normalizePath keeps optional route parameters and still cuts a real query', () => {
+  expect(normalizePath('/:lang?/users/:id')).toBe('/:lang/users/:id')
+  expect(normalizePath('/users/:id/:tab?')).toBe('/users/:id/:tab')
+  expect(normalizePath('/:a?/:b?')).toBe('/:a/:b')
+  expect(normalizePath('/users/:id?tab=1')).toBe('/users/:id')
+  expect(normalizePath('/users/42?x=/y')).toBe('/users/:id')
+  expect(normalizePath('/users/:id?#top')).toBe('/users/:id')
+  expect(normalizePath('/search?q=ana@example.com')).toBe('/search')
 })
