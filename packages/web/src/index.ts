@@ -1,4 +1,5 @@
-import { createClient, isDisabled, NOOP, normalizeHost, type AtalvikWeb, type Client, type ClientEnv, type WebOptions } from './client.ts'
+import { normalizeHost } from '@atalvik/core'
+import { createClient, isDisabled, NOOP, type AtalvikWeb, type Client, type ClientEnv, type WebOptions } from './client.ts'
 
 export type { Props } from '@atalvik/core'
 export type { AtalvikWeb, WebOptions }

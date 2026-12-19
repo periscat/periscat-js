@@ -2,6 +2,7 @@ import {
   cleanId,
   cleanProps,
   isValidName,
+  normalizeHost,
   normalizePath,
   sendBatch,
   splitBatches,
@@ -66,10 +67,6 @@ interface Entry {
   user: number
   acct: number
 }
-
-/** The destination host: default applied, trailing slashes removed. */
-export const normalizeHost = (host: unknown): string =>
-  (typeof host === 'string' ? host : 'https://in.atalvik.com').replace(/\/+$/, '')
 
 /** True for the inert client returned when the options leave the SDK disabled. */
 export const isDisabled = (client: Client): boolean => client === NOOP

@@ -172,11 +172,82 @@ describe('sendBatch', () => {
     expect(fetch).not.toHaveBeenCalled()
   })
 
-  it('clears the timeout timer', async () => {
-    const clear = vi.spyOn(globalThis, 'clearTimeout')
-    const { t } = make(async () => reply(202, { accepted: 2, rejected: [] }))
+  it('leaves no pending timer after success', async () => {
+    vi.useFakeTimers()
+    try {
+      const { t } = make(async () => reply(202, { accepted: 2, rejected: [] }))
+      await sendBatch(t, events)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves no pending timer after failure', async () => {
+    vi.useFakeTimers()
+    try {
+      const { t } = make(async () => reply(500))
+      await sendBatch(t, events, { retries: 1 })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops waiting for a body that hangs once the timeout fires, with no timer left', async () => {
+    vi.useFakeTimers()
+    try {
+      const { t } = make(async (_u, init) => ({
+        status: 202,
+        text: () => new Promise((_res, rej) => init.signal.addEventListener('abort', () => rej(new Error('aborted')))),
+      }), { timeoutMs: 1000 })
+      const run = sendBatch(t, events, { retries: 0 })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await run).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('aborts the request of a non-2xx response without reading its body', async () => {
+    const text = vi.fn(async () => '')
+    let signal: AbortSignal | undefined
+    const { t } = make(async (_u, init) => {
+      signal = init.signal
+      return { status: 400, text }
+    })
     await sendBatch(t, events)
-    expect(clear).toHaveBeenCalled()
-    clear.mockRestore()
+    expect(signal!.aborted).toBe(true)
+    expect(text).not.toHaveBeenCalled()
+  })
+
+  it('reads a 2xx body before aborting the request', async () => {
+    let signal: AbortSignal | undefined
+    let abortedWhileReading: boolean | undefined
+    const { t } = make(async (_u, init) => {
+      signal = init.signal
+      return {
+        status: 202,
+        text: async () => {
+          abortedWhileReading = init.signal.aborted
+          return JSON.stringify({ accepted: 1, rejected: [{ id: 'b', reason: 'x' }] })
+        },
+      }
+    })
+    expect(await sendBatch(t, events)).toEqual({ accepted: 1, rejected: 1, failed: 0 })
+    expect(abortedWhileReading).toBe(false)
+    expect(signal!.aborted).toBe(true)
+  })
+
+  it('aborts every attempt, including network failures', async () => {
+    const signals: AbortSignal[] = []
+    const { t } = make(async (_u, init) => {
+      signals.push(init.signal)
+      throw new TypeError('network')
+    })
+    await sendBatch(t, events, { retries: 1 })
+    expect(signals).toHaveLength(2)
+    expect(signals.every((s) => s.aborted)).toBe(true)
   })
 })

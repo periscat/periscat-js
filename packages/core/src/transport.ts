@@ -55,6 +55,7 @@ export async function sendBatch(
         // network error or timeout: retry
       } finally {
         clearTimeout(timer)
+        ctl.abort() // frees the connection; a 2xx body has been read by now
       }
     }
   } catch {
