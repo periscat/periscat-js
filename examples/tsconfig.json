@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "paths": {
+      "@atalvik/web": ["../packages/web/src/index.ts"],
+      "@atalvik/node": ["../packages/node/src/index.ts"]
+    }
+  },
+  "include": ["./**/*.ts"]
+}

@@ -16,10 +16,10 @@ export type { Actor, Props, SendResult }
 
 export interface NodeOptions {
   /** Secret key, starts with `atk_sec_`. Without it the client does nothing. */
-  key?: string
+  key?: string | undefined
   /** Destination host, default `https://in.atalvik.com`. */
-  host?: string
-  appVersion?: string
+  host?: string | undefined
+  appVersion?: string | undefined
   /** Print warnings to the console. Never includes the key, ids or event data. */
   debug?: boolean
   /** Per attempt, default 3000. */

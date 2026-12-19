@@ -1,0 +1,60 @@
+name: Release
+
+# A tag such as v0.1.0 checks the code and then waits for a person to approve the "npm" environment.
+# Publishing uses npm trusted publishing (OIDC): no npm token is stored anywhere.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  tag:
+    name: Tag matches the package versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          for pkg in web node; do
+            version=$(node -p "require('./packages/$pkg/package.json').version")
+            if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+              echo "::error::packages/$pkg is at $version but the tag is $GITHUB_REF_NAME"
+              exit 1
+            fi
+          done
+
+  verify:
+    name: Same checks as CI
+    needs: tag
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
+  publish:
+    name: Publish to npm
+    needs: verify
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      # trusted publishing needs npm 11.5.1 or later, which Node 24 ships
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: |
+          npm_version=$(npm --version)
+          printf '%s\n' 11.5.1 "$npm_version" | sort -V -C || { echo "::error::npm $npm_version is older than 11.5.1"; exit 1; }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm check:package
+      - run: npm publish ./packages/web --provenance --access public
+      - run: npm publish ./packages/node --provenance --access public

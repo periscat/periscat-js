@@ -3,15 +3,20 @@
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.30.3",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "build": "pnpm -r --if-present build",
     "test": "vitest run",
     "test:e2e": "playwright test",
     "size": "size-limit",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p e2e"
+    "typecheck": "tsc --noEmit && tsc --noEmit -p e2e && tsc --noEmit -p examples",
+    "check:docs": "node scripts/check-docs.mjs",
+    "check:package": "node scripts/check-package.mjs"
   },
   "devDependencies": {
+    "@atalvik/core": "workspace:*",
     "@playwright/test": "^1.66.1",
     "@size-limit/file": "^14.3.0",
     "@types/node": "^26.6.12",

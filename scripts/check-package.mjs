@@ -1,0 +1,197 @@
+// Checks what would be published: packs each package and inspects the tarball, then installs it
+// (scripts disabled) in a throwaway project and compiles it as ESM and CJS.
+// Run after `pnpm build`. Works on Windows and Linux; uses the OS temp folder and removes it.
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { gunzipSync } from 'node:zlib'
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+const require = createRequire(import.meta.url)
+const tsc = join(require.resolve('typescript/package.json', { paths: [root] }), '..', 'bin', 'tsc')
+const win = process.platform === 'win32'
+
+const ALLOWED = ['package.json', 'README.md', 'LICENSE']
+const REQUIRED_DIST = ['dist/index.js', 'dist/index.cjs', 'dist/index.d.ts', 'dist/index.d.cts']
+const SECRET = /atk_(?:pub|sec)_[A-Za-z0-9_-]{13,}/
+const RUNTIME_DEPS = ['dependencies', 'optionalDependencies', 'peerDependencies']
+const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall']
+
+// npm is npm.cmd on Windows, which needs a shell; arguments are quoted for it
+const quote = (a) => (win ? `"${a}"` : a)
+const run = (cmd, args, cwd) =>
+  execFileSync(win && cmd === 'npm' ? 'npm.cmd' : cmd, win ? args.map(quote) : args, {
+    cwd,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    shell: win,
+  })
+
+// the files of a .tgz as { path (without the leading "package/"), data }
+function readTarball(file) {
+  const tar = gunzipSync(readFileSync(file))
+  const files = []
+  let next // path from a pax header, applies to the following entry
+  for (let off = 0; off + 512 <= tar.length; ) {
+    const head = tar.subarray(off, off + 512)
+    if (head.every((b) => b === 0)) break
+    const text = (from, len) => head.toString('utf8', from, from + len).replace(/\0.*$/s, '')
+    const size = parseInt(text(124, 12).trim() || '0', 8)
+    const type = text(156, 1) || '0'
+    const prefix = text(345, 155)
+    const data = tar.subarray(off + 512, off + 512 + size)
+    off += 512 + Math.ceil(size / 512) * 512
+    if (type === 'x') {
+      next = /(?:^|\n)\d+ path=([^\n]*)\n/.exec(data.toString('utf8'))?.[1]
+    } else if (type === '0') {
+      const path = next ?? (prefix ? `${prefix}/` : '') + text(0, 100)
+      next = undefined
+      files.push({ path: path.replace(/^package\//, ''), data })
+    }
+  }
+  return files
+}
+
+function inspect(name, files, rootLicense) {
+  const problems = []
+  const paths = files.map((f) => f.path)
+  for (const p of paths) {
+    if (!p.startsWith('dist/') && !ALLOWED.includes(p)) problems.push(`unexpected file in the package: ${p}`)
+  }
+  for (const p of [...ALLOWED, ...REQUIRED_DIST]) if (!paths.includes(p)) problems.push(`missing from the package: ${p}`)
+
+  const get = (p) => files.find((f) => f.path === p)?.data.toString('utf8')
+  const license = get('LICENSE')
+  if (license !== undefined && license !== rootLicense) problems.push('LICENSE differs from the root LICENSE (run the build)')
+
+  const manifestText = get('package.json')
+  const manifest = manifestText ? JSON.parse(manifestText) : {}
+  for (const field of RUNTIME_DEPS) {
+    const deps = Object.keys(manifest[field] ?? {})
+    if (deps.length) problems.push(`declares ${field}: ${deps.join(', ')}`)
+  }
+  for (const s of INSTALL_SCRIPTS) if (manifest.scripts?.[s]) problems.push(`declares the ${s} script`)
+
+  for (const f of files) {
+    const text = f.data.toString('utf8')
+    if (text.includes('@atalvik/core')) problems.push(`${f.path} references @atalvik/core`)
+    const secret = SECRET.exec(text)
+    if (secret) problems.push(`${f.path} contains something that looks like a key (${secret[0].slice(0, 12)}...)`)
+  }
+  return { problems: problems.map((p) => `${name}: ${p}`), manifest }
+}
+
+// what a customer writes; "exact" settings are the strictest a consumer may use
+const consumer = {
+  web: {
+    libs: [['ES2022', 'DOM']],
+    esm: `import { createAtalvik, type AtalvikWeb, type WebOptions } from '@atalvik/web'
+declare const env: Record<string, string | undefined>
+const options: WebOptions = { key: env.ATALVIK_KEY, site: 'app', routePattern: () => undefined }
+const atalvik: AtalvikWeb = createAtalvik(options)
+atalvik.identify('usr_1')
+atalvik.track('plan_changed', { plan: 'pro', seats: 3, trial: false })
+const done: Promise<void> = atalvik.flush()
+export { done }
+`,
+    cjs: `import atalvik = require('@atalvik/web')
+const client = atalvik.createAtalvik({ key: 'atk_pub_check' })
+client.setAccount('acc_1', 'Acme')
+client.reset()
+`,
+  },
+  node: {
+    libs: [['ES2022', 'DOM'], ['ES2022']],
+    esm: `import { createAtalvik, type AtalvikNode, type NodeOptions, type SendResult } from '@atalvik/node'
+declare const env: Record<string, string | undefined>
+const options: NodeOptions = { key: env.ATALVIK_SECRET_KEY, timeoutMs: 2000 }
+const atalvik: AtalvikNode = createAtalvik(options)
+atalvik.track({ name: 'invoice_paid', userId: 'usr_1', ts: new Date(), props: { total: 10 } })
+const sent: Promise<SendResult> = atalvik.flush()
+export { sent }
+`,
+    cjs: `import atalvik = require('@atalvik/node')
+const client = atalvik.createAtalvik({ key: 'atk_sec_check' })
+client.track({ name: 'a_b' })
+void client.flush().then((r: { accepted: number; rejected: number; failed: number }) => r.failed)
+`,
+  },
+}
+
+function compile(dir, label, lib, files) {
+  const config = {
+    compilerOptions: {
+      strict: true,
+      exactOptionalPropertyTypes: true,
+      noUncheckedIndexedAccess: true,
+      module: 'NodeNext',
+      moduleResolution: 'NodeNext',
+      target: 'ES2022',
+      lib,
+      types: [],
+      noEmit: true,
+      skipLibCheck: false,
+    },
+    files,
+  }
+  writeFileSync(join(dir, `tsconfig.${label}.json`), JSON.stringify(config))
+  try {
+    run(process.execPath, [tsc, '-p', `tsconfig.${label}.json`], dir)
+    return []
+  } catch (e) {
+    return [`does not compile\n${String(e.stdout ?? e.message).trim()}`]
+  }
+}
+
+function install(name, tarball, tmp) {
+  const dir = mkdtempSync(join(tmp, `consumer-${name}-`))
+  writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: `consumer-${name}`, private: true, type: 'module' }))
+  try {
+    run('npm', ['install', tarball, '--ignore-scripts', '--no-audit', '--no-fund', '--no-package-lock'], dir)
+  } catch (e) {
+    return { dir, problems: [`${name}: install failed\n${String(e.stderr ?? e.message).trim()}`] }
+  }
+  return { dir, problems: [] }
+}
+
+function main() {
+  const rootLicense = readFileSync(join(root, 'LICENSE'), 'utf8')
+  const tmp = mkdtempSync(join(tmpdir(), 'atalvik-check-'))
+  const problems = []
+  try {
+    for (const name of ['web', 'node']) {
+      const pkgDir = join(root, 'packages', name)
+      const packed = join(tmp, name)
+      mkdirSync(packed)
+      const [{ filename }] = JSON.parse(run('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', packed], pkgDir))
+      const tarball = join(packed, filename)
+      const found = inspect(name, readTarball(tarball), rootLicense)
+      problems.push(...found.problems)
+      if (found.problems.length) continue // do not install a package that is already wrong
+
+      const { dir, problems: failed } = install(name, tarball, tmp)
+      problems.push(...failed)
+      if (failed.length) continue
+      writeFileSync(join(dir, 'esm.mts'), consumer[name].esm)
+      writeFileSync(join(dir, 'cjs.cts'), consumer[name].cjs)
+      consumer[name].libs.forEach((lib, i) => {
+        const where = `${name} (${lib.includes('DOM') ? 'with' : 'without'} the DOM lib)`
+        problems.push(...compile(dir, `${i}-esm`, lib, ['esm.mts']).map((p) => `${where} as ESM: ${p}`))
+        problems.push(...compile(dir, `${i}-cjs`, lib, ['cjs.cts']).map((p) => `${where} as CJS: ${p}`))
+      })
+      console.log(`${name}: ${found.manifest.name}@${found.manifest.version} checked`)
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+  if (problems.length) {
+    console.error(`\ncheck-package FAILED\n${problems.map((p) => `  - ${p}`).join('\n')}`)
+    process.exit(1)
+  }
+  console.log('check-package: ok')
+}
+
+main()

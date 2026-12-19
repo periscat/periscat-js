@@ -7,3 +7,4 @@ playwright-report/
 *.tgz
 .env*
 *.log
+packages/*/LICENSE

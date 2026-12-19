@@ -13,10 +13,10 @@ import {
 import { createIdentity, type Site } from './identity.ts'
 
 export interface WebOptions {
-  key?: string
+  key?: string | undefined
   site?: Site
-  appVersion?: string
-  host?: string
+  appVersion?: string | undefined
+  host?: string | undefined
   consent?: boolean
   debug?: boolean
   autoPageViews?: boolean

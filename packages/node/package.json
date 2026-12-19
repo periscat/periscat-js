@@ -1,24 +1,52 @@
 {
   "name": "@atalvik/node",
   "version": "0.1.0",
+  "description": "Server SDK for Atalvik usage analytics. Send events from Node.js servers and serverless functions, no dependencies.",
+  "keywords": [
+    "atalvik",
+    "analytics",
+    "usage-analytics",
+    "product-analytics",
+    "events",
+    "node",
+    "server",
+    "lambda",
+    "serverless"
+  ],
+  "homepage": "https://github.com/atalvik/atalvik-js#readme",
+  "bugs": {
+    "url": "https://github.com/atalvik/atalvik-js/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/atalvik/atalvik-js.git",
+    "directory": "packages/node"
+  },
   "license": "MIT",
   "type": "module",
   "sideEffects": false,
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
-      "import": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
-      "require": { "types": "./dist/index.d.cts", "default": "./dist/index.cjs" }
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
-    "build": "tsup"
-  },
-  "devDependencies": {
-    "@atalvik/core": "workspace:*"
+    "build": "tsup && node ../../scripts/copy-license.mjs"
   }
 }
