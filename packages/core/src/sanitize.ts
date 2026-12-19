@@ -2,7 +2,7 @@ import type { Props } from './types.ts'
 
 const NAME = /^[a-z][a-z0-9_]{0,63}$/
 const EMAIL = /[^\s@]@[^\s@]+\.[^\s@]/
-const JWT = /eyJ[\w-]+\.[\w-]+/
+const JWT = /eyJ(?:[\w-]*\.[\w-]|[\w-]{200})/
 
 export const isValidName = (name: unknown): name is string => typeof name === 'string' && NAME.test(name)
 

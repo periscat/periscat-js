@@ -57,3 +57,12 @@ test('cleanProps drops JWTs anywhere in the text', () => {
   expect(cleanProps({ a: 'eyJhbGciOi.eyJzdWIi.c2ln\n' })).toBeUndefined()
   expect(cleanProps({ a: 'eyJhbGciOi.eyJ' + 'z'.repeat(2000) + '.sig' })).toBeUndefined()
 })
+test('cleanProps drops JWTs with a long first block and stays fast', () => {
+  const long = 'eyJ' + 'h'.repeat(1200) + '.eyJzdWIi.c2ln'
+  expect(cleanProps({ a: long })).toBeUndefined()
+  expect(cleanProps({ a: 'x'.repeat(199) + long })).toBeUndefined()
+  expect(cleanProps({ a: 'eyJhbGciOi.eyJzdWIi.c2ln' })).toBeUndefined()
+  const t = Date.now()
+  expect(cleanProps({ a: 'eyJ'.repeat(33334) })).toBeUndefined()
+  expect(Date.now() - t).toBeLessThan(200)
+})
