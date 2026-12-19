@@ -12,6 +12,14 @@
       import { createAtalvik } from '/atalvik.js'
       const params = new URLSearchParams(location.search)
       const options = { key: 'atk_pub_e2e', host: params.get('host') }
+      if (params.get('hash')) {
+        // a hash router: the pathname never changes, the route is after the "#"
+        const patterns = ['/ventas/:id', '/ventas']
+        options.routePattern = () => {
+          const route = location.hash.slice(1)
+          return patterns.find((p) => new RegExp('^' + p.replace(/:\w+/g, '[^/]+') + '$').test(route))
+        }
+      }
       window.atalvik = createAtalvik(options)
       if (params.get('twice')) window.atalvik2 = createAtalvik(options)
       let n = 0

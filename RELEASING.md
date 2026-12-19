@@ -1,16 +1,41 @@
 # Releasing
 
-## First release setup
+## Before the first release
 
-Do this once, before pushing the first `v*` tag.
+Do not push a `v*` tag until all of these are done.
 
-1. **Protect the `npm` environment.** In the repository, go to Settings, Environments, and create an environment named `npm`. Under "Required reviewers" add the people who may approve a publish. If the environment does not exist when `release.yml` runs, GitHub creates it with no protection and the publish job starts without anyone approving it.
-2. **Set up a trusted publisher on npm for each package** (`@atalvik/web` and `@atalvik/node`). In the package settings on npmjs.com, add a trusted publisher: GitHub Actions, this repository, workflow file `release.yml`, environment `npm`. A package has to exist on npm before it has settings, so the first version of each may need a different one-time setup; see the npm documentation on trusted publishing. No npm token is stored in GitHub.
-3. **Turn on private vulnerability reporting** (Settings, Code security, "Private vulnerability reporting"). `SECURITY.md` tells people to use it.
+- [ ] **The real repository URL.** `repository`, `homepage` and `bugs` in `packages/web/package.json` and `packages/node/package.json`, the links in the package READMEs and `SECURITY.md` assume `github.com/atalvik/atalvik-js`, which does not exist yet. Create the repository, put its real URL in all of them, and set the same URL in the npm trusted publisher below. npm requires `repository.url` to match the GitHub repository exactly.
+- [ ] **One green CI run on Linux.** All development so far happened on Windows. Push to the repository and get one passing run of `ci.yml` (install, build, typecheck, tests, Playwright, size, docs, package check, Node 20 smoke test) before tagging.
+- [ ] **Protect the `npm` environment** (below).
+- [ ] **Publish the first version by hand and set up trusted publishing** (below).
+- [ ] **Turn on private vulnerability reporting** (Settings, Code security, "Private vulnerability reporting"). `SECURITY.md` tells people to use it.
+
+### Protect the `npm` environment
+
+In the repository, go to Settings, Environments, and create an environment named `npm`. Under "Required reviewers" add the people who may approve a publish. If the environment does not exist when `release.yml` runs, GitHub creates it with no protection and the publish job starts without anyone approving it.
+
+### First publish and trusted publishing
+
+Confirmed in npm's documentation (docs.npmjs.com/trusted-publishers and docs.npmjs.com/cli/v11/commands/npm-trust, read on 2026-12-19):
+
+- A trusted publisher is configured on an existing package: in the package settings on npmjs.com, or with `npm trust github <package> --file release.yml --repo <owner>/<repo> --env npm` (npm 11.15.0 or later, two-factor authentication enabled on the account). The `npm trust` page says: "The package you're configuring must already exist on the npm registry."
+- The settings take the GitHub user or organization, the repository, the workflow file name with its extension (`release.yml`, not a path) and, optionally, the environment name. A new configuration must complete a first successful publish within 2 days or it expires.
+- Publishing through it needs npm 11.5.1 or later; `release.yml` checks this.
+
+So neither `@atalvik/web` nor `@atalvik/node` can have a trusted publisher before it exists, and the first version of each has to be published once without it:
+
+1. From a clean checkout of the release commit, on a machine of a maintainer who is a member of the `@atalvik` npm scope and has two-factor authentication on: `pnpm install --frozen-lockfile`, `pnpm build`, `node scripts/check-package.mjs`.
+2. `npm publish ./packages/web --access public` and `npm publish ./packages/node --access public`, answering the two-factor prompt. This version has no provenance, because provenance is only generated from the CI workflow.
+3. In each package's settings (or with `npm trust github`), add the trusted publisher: GitHub Actions, the real repository, workflow `release.yml`, environment `npm`. Do it within 2 days of creating it or it expires.
+4. From the next version on, publish only through the workflow.
+
+Not confirmed by npm's documentation: whether npm offers any way to reserve a package name or create a trusted publisher before the first publish (for example through the website). If that exists, it replaces step 2; check the npm documentation or ask npm support before relying on it. The `@atalvik` scope itself has to exist and be owned by the maintainers; creating it is outside this repository.
+
+If the first version is published by hand, tag only later versions, or tag the same version: `release.yml` skips a package whose exact version is already on npm.
 
 ## Each release
 
 1. Set the same version in `packages/web/package.json` and `packages/node/package.json`, and update `CHANGELOG.md`.
 2. Tag the commit as `v` plus the version (for example `v0.1.0`) and push the tag.
-3. The workflow checks that the tag matches both versions, runs the same checks as CI, and waits for approval of the `npm` environment.
-4. After approval it publishes both packages with provenance. If it stops half-way, re-run it: a package whose exact version is already on npm is skipped, and a registry error other than "not found" stops the release.
+3. The workflow checks that the tag matches both versions and runs the same checks as CI. A job without publish rights then builds, runs `check-package` and packs both packages. The publish job waits for approval of the `npm` environment, downloads those tarballs and publishes them with `scripts/publish-if-new.sh`; it checks out nothing and installs no dependencies.
+4. Both packages are published with provenance. If the workflow stops half-way, re-run it: a package whose exact version is already on npm is skipped, and a registry error other than "not found" stops the release.

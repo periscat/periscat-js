@@ -44,6 +44,18 @@ test('records the first load and every navigation', async ({ page, request }) =>
   expect(paths(r)).toEqual(['/', '/pushed', '/replaced', '/'])
 })
 
+test('a hash router counts a view per route with routePattern', async ({ page, request }) => {
+  await open(page, '&hash=1')
+  await page.evaluate(() => (location.hash = '#/ventas/1'))
+  await page.waitForTimeout(50)
+  await page.evaluate(() => (location.hash = '#/ventas'))
+  await page.waitForTimeout(50)
+  await page.goBack()
+  await page.waitForTimeout(50)
+  await flush(page)
+  expect(paths(await received(request))).toEqual(['/', '/ventas/:id', '/ventas', '/ventas/:id'])
+})
+
 test('creating the client twice records one view per navigation', async ({ page, request }) => {
   await open(page, '&twice=1')
   await page.evaluate(() => history.pushState(null, '', '/once'))
