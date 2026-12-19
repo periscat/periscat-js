@@ -276,4 +276,31 @@ describe('sendBatch', () => {
     expect(signals).toHaveLength(2)
     expect(signals.every((s) => s.aborted)).toBe(true)
   })
+
+  describe('budgetMs', () => {
+    it('limits the attempts and waits together; no retry when the budget is spent', async () => {
+      const { t, fetch, sleeps } = make(
+        (_u: string, init: RequestInit) =>
+          new Promise((_res, rej) => init.signal!.addEventListener('abort', () => rej(new Error('aborted')))),
+        { timeoutMs: 80 },
+      )
+      const t0 = Date.now()
+      expect(await sendBatch(t, events, { retries: 1, budgetMs: 80 })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+      expect(Date.now() - t0).toBeLessThan(400)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(sleeps).toEqual([])
+    })
+
+    it('retries when there is time left and shortens the second attempt', async () => {
+      const signals: AbortSignal[] = []
+      let n = 0
+      const { t, fetch, sleeps } = make(async (_u: string, init: RequestInit) => {
+        signals.push(init.signal!)
+        return n++ ? reply(202, { accepted: 2, rejected: [] }) : reply(503)
+      }, { timeoutMs: 5000 })
+      expect(await sendBatch(t, events, { retries: 1, budgetMs: 5000 })).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(sleeps).toEqual([1000])
+    })
+  })
 })

@@ -23,7 +23,7 @@ export interface NodeOptions {
   appVersion?: string | undefined
   /** Print warnings to the console. Never includes the key, ids or event data. */
   debug?: boolean
-  /** Per attempt, default 3000. */
+  /** Total time budget of one flush, retry and its wait included, default 2000 ms. */
   timeoutMs?: number
 }
 
@@ -49,7 +49,9 @@ const RESERVED = ['page_viewed', 'session_started']
 const QUEUE_MAX = 1000
 const BATCH_BYTES = 200_000
 const BATCH_EVENTS = 50
-const TIMEOUT_MS = 3000
+const TIMEOUT_MS = 2000
+const SHORT_MS = 500 // single attempt while Atalvik looks down
+const SHORT_WINDOW_MS = 30_000
 const RETRY_WAIT_MS = 200
 const MAX_TIMER_MS = 2_147_483_647
 const NONE: SendResult = { accepted: 0, rejected: 0, failed: 0 }
@@ -98,6 +100,7 @@ function build(options: NodeOptions): AtalvikNode {
   }
 
   let queue: AtalvikEvent[] = []
+  let shortUntil = 0 // after a flush with failures, flushes make one short attempt until this time
   let overflowed = false // the overflow warning is printed once per fill
   const inProgress = new Set<Promise<unknown>>()
 
@@ -109,15 +112,19 @@ function build(options: NodeOptions): AtalvikNode {
       const given = read(ev, 'ts')
       if (given instanceof Date && !isNaN(given.getTime())) ts = new Date(given.getTime())
     } catch {}
+    const given = cleanId(read(ev, 'id'))
+    if (!given && read(ev, 'id') !== undefined) warn('invalid id replaced')
     const e: AtalvikEvent = {
-      id: cleanId(read(ev, 'id')) ?? crypto.randomUUID(),
+      id: given ?? crypto.randomUUID(),
       name,
       ts: ts.toISOString(),
       actor: read(ev, 'actor') === 'system' ? 'system' : 'user',
     }
     const userId = cleanId(read(ev, 'userId'))
     if (userId) e.userId = userId
+    else if (read(ev, 'userId') !== undefined) warn('invalid userId ignored')
     const accountId = cleanId(read(ev, 'accountId'))
+    if (!accountId && read(ev, 'accountId') !== undefined) warn('invalid accountId ignored')
     if (accountId) {
       e.accountId = accountId
       const accountName = cleanProps({ n: read(ev, 'accountName') })?.n
@@ -152,8 +159,11 @@ function build(options: NodeOptions): AtalvikNode {
 
   const deliver = async (events: AtalvikEvent[]): Promise<SendResult> => {
     const batches = plan(events)
+    const short = Date.now() < shortUntil
+    const budget = short ? Math.min(SHORT_MS, transport.timeoutMs) : transport.timeoutMs
+    const t: Transport = { ...transport, timeoutMs: budget }
     const results = await Promise.all(
-      batches.map((b) => sendBatch(transport, b, { retries: 1 }).catch((): SendResult => ({ accepted: 0, rejected: 0, failed: b.length }))),
+      batches.map((b) => sendBatch(t, b, { retries: short ? 0 : 1, budgetMs: budget }).catch((): SendResult => ({ accepted: 0, rejected: 0, failed: b.length }))),
     )
     const batched = batches.reduce((n, b) => n + b.length, 0)
     // events that could not be batched were dropped by the planner: they count as failed
@@ -163,6 +173,8 @@ function build(options: NodeOptions): AtalvikNode {
       total.rejected += r.rejected
       total.failed += r.failed
     }
+    if (total.failed) shortUntil = Date.now() + SHORT_WINDOW_MS
+    else if (events.length) shortUntil = 0
     if (total.failed) warn(`${total.failed} event(s) could not be delivered and were dropped`)
     return total
   }

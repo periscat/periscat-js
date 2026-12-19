@@ -421,17 +421,76 @@ describe('failures', () => {
     expect(await node.flush()).toEqual({ accepted: 0, rejected: 0, failed: 1 })
   })
 
-  it('a server that never answers ends flush in under 7 s with the defaults', async () => {
+  it('a server that never answers: the first flush ends within the 2 s budget, the next ones in under 1 s', async () => {
     const s = await serve(() => {})
     const node = make(s.host)
     node.track({ name: 'a_b' })
-    const t0 = Date.now()
+    let t0 = Date.now()
     expect(await node.flush()).toEqual({ accepted: 0, rejected: 0, failed: 1 })
-    const took = Date.now() - t0
-    expect(took).toBeLessThan(7000)
-    expect(took).toBeGreaterThanOrEqual(5900) // 3 s + 200 ms + 3 s: timeout is per attempt
-    expect(s.hits).toHaveLength(2)
+    expect(Date.now() - t0).toBeLessThan(2500)
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(1900) // timeoutMs is the total: the retry and its wait are inside it
+    const attempts = s.hits.length
+    expect(attempts).toBe(1)
+    for (let i = 0; i < 2; i++) {
+      node.track({ name: 'a_b' })
+      t0 = Date.now()
+      expect(await node.flush()).toEqual({ accepted: 0, rejected: 0, failed: 1 })
+      expect(Date.now() - t0).toBeLessThan(1000)
+      expect(Date.now() - t0).toBeGreaterThanOrEqual(450)
+    }
+    expect(s.hits).toHaveLength(attempts + 2) // one attempt per flush, no retry
   }, 10_000)
+
+  it('delivers normally once the server recovers, and a delivered flush ends the short mode', async () => {
+    let mode: 'hang' | 'ok' = 'hang'
+    const s = await serve((hit, res, n) => (mode === 'ok' ? accept(hit, res, n) : undefined))
+    const node = make(s.host, { timeoutMs: 800 })
+    node.track({ name: 'a_b' })
+    await node.flush() // failed: short mode
+    mode = 'ok'
+    node.track({ name: 'c_d' })
+    expect(await node.flush()).toEqual({ accepted: 1, rejected: 0, failed: 0 })
+    mode = 'hang'
+    node.track({ name: 'e_f' })
+    const t0 = Date.now()
+    await node.flush()
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(750) // the full budget again, not 500 ms
+  }, 10_000)
+
+  it('the short mode lasts 30 s', async () => {
+    vi.useFakeTimers()
+    const aborts: number[] = []
+    vi.stubGlobal('fetch', (_u: string, init: RequestInit) =>
+      new Promise((_res, rej) => {
+        const t0 = Date.now()
+        init.signal!.addEventListener('abort', () => (aborts.push(Date.now() - t0), rej(new Error('aborted'))))
+      }),
+    )
+    const node = createAtalvik({ key: KEY })
+    const one = async () => {
+      node.track({ name: 'a_b' })
+      const p = node.flush()
+      await vi.advanceTimersByTimeAsync(2500)
+      await p
+    }
+    await one()
+    await one()
+    await vi.advanceTimersByTimeAsync(20_000)
+    await one()
+    expect(aborts).toEqual([2000, 500, 500])
+    await vi.advanceTimersByTimeAsync(31_000)
+    await one()
+    expect(aborts.at(-1)).toBe(2000)
+  })
+
+  it('a fast failure still gets its retry inside the budget', async () => {
+    let n = 0
+    const s = await serve((hit, res, k) => (n++ === 0 ? (res.writeHead(500), res.end()) : accept(hit, res, k)))
+    const node = make(s.host)
+    node.track({ name: 'a_b' })
+    expect(await node.flush()).toEqual({ accepted: 1, rejected: 0, failed: 0 })
+    expect(s.hits).toHaveLength(2)
+  })
 
   it('honors timeoutMs and ignores an invalid one', async () => {
     const s = await serve(() => {})
@@ -440,7 +499,7 @@ describe('failures', () => {
     const t0 = Date.now()
     await node.flush()
     expect(Date.now() - t0).toBeLessThan(1500)
-    // an invalid value falls back to 3000 ms: assert through the stubbed fetch signal
+    // an invalid value falls back to 2000 ms: assert through the stubbed fetch signal
     let aborted = false
     vi.stubGlobal('fetch', (_u: string, init: RequestInit) =>
       new Promise((_res, rej) =>
@@ -454,7 +513,7 @@ describe('failures', () => {
     const bad = make(s.host, { timeoutMs: -5 })
     bad.track({ name: 'a_b' })
     const p = bad.flush()
-    await vi.advanceTimersByTimeAsync(2999)
+    await vi.advanceTimersByTimeAsync(1999)
     expect(aborted).toBe(false)
     await vi.advanceTimersByTimeAsync(1)
     expect(aborted).toBe(true)
@@ -514,6 +573,17 @@ describe('debug', () => {
     }
     expect(warn).not.toHaveBeenCalled()
     expect(log).not.toHaveBeenCalled()
+  })
+
+  it('warns about invalid ids without printing them', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = await serve()
+    const node = make(s.host, { debug: true })
+    node.track({ name: 'a_b', userId: 'ana@example.com', accountId: 'acc%40example.com', id: 'x@y.co' })
+    expect(warn).toHaveBeenCalledTimes(3)
+    expect(asText(warn)).not.toMatch(/ana|example|x@y/)
+    await node.flush()
+    expect(s.events()[0].userId).toBeUndefined()
   })
 
   it('warns without the key, ids or event data', async () => {

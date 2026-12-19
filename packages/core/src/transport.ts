@@ -15,7 +15,7 @@ const DELAYS = [1000, 4000, 16000]
 export async function sendBatch(
   t: Transport,
   events: AtalvikEvent[],
-  opts: { keepalive?: boolean; retries?: number; cancelled?: () => boolean } = {},
+  opts: { keepalive?: boolean; retries?: number; cancelled?: () => boolean; budgetMs?: number } = {},
 ): Promise<SendResult> {
   const n = events.length
   const failed = { accepted: 0, rejected: 0, failed: n }
@@ -23,15 +23,22 @@ export async function sendBatch(
   const { fetch } = t
   const pub = t.mode === 'public'
   const retries = opts.retries ?? 3
+  // budgetMs: all attempts and waits together; each attempt gets what is left, up to timeoutMs
+  const start = Date.now()
+  const left = () => (opts.budgetMs === undefined ? Infinity : opts.budgetMs - (Date.now() - start))
   try {
     for (let i = 0; i <= retries; i++) {
-      if (i) await t.sleep(DELAYS[Math.min(i, DELAYS.length) - 1]!)
+      if (i) {
+        const wait = DELAYS[Math.min(i, DELAYS.length) - 1]!
+        if (left() <= wait) break
+        await t.sleep(wait)
+      }
       if (opts.cancelled?.()) return failed
       const batch: Batch = { v: 1, sentAt: t.now().toISOString(), events }
       if (pub) batch.key = t.key
       const body = JSON.stringify(batch)
       const ctl = new AbortController()
-      const timer = setTimeout(() => ctl.abort(), t.timeoutMs)
+      const timer = setTimeout(() => ctl.abort(), Math.max(1, Math.min(t.timeoutMs, left())))
       try {
         const res = await fetch(t.url, {
           method: 'POST',
