@@ -30,6 +30,7 @@ export function createIdentity(deps: IdentityDeps): Identity {
   let stored = false
   let anon = ''
   let session: Session | undefined
+  let trusted = true // storage copy of the session can be read back as ours
 
   const read = (key: string): string | null => {
     try {
@@ -41,11 +42,11 @@ export function createIdentity(deps: IdentityDeps): Identity {
   const write = (key: string, value: string): boolean => {
     try {
       storage?.setItem(key, value)
-      return read(key) === value
-    } catch {
-      return false
-    }
+    } catch {}
+    return read(key) === value
   }
+  const saveSession = () => (trusted = write(SESSION, JSON.stringify(session)))
+  const active = (s: Session, t: number) => s.last <= t && t - s.last < TIMEOUT
   const remove = (key: string) => {
     try {
       storage?.removeItem(key)
@@ -75,10 +76,10 @@ export function createIdentity(deps: IdentityDeps): Identity {
     current: () => ({ anonymousId: anon, idMode: stored ? 'stored' : 'memory' }),
     touchSession() {
       const t = now()
-      const s = (persist && readSession()) || session
-      const isNew = !s || s.last > t || t - s.last >= TIMEOUT
+      const s = (persist && trusted && readSession()) || session
+      const isNew = !s || !active(s, t)
       session = { id: isNew ? uuid() : s.id, last: t }
-      if (persist) write(SESSION, JSON.stringify(session))
+      if (persist) saveSession()
       return { sessionId: session.id, isNew }
     },
     setConsent(granted) {
@@ -87,7 +88,10 @@ export function createIdentity(deps: IdentityDeps): Identity {
       if (granted) {
         anon = storedAnon() ?? anon
         saveAnon()
-        if (session) write(SESSION, JSON.stringify(session))
+        const other = readSession()
+        trusted = true
+        if (other && active(other, now())) session = other
+        else if (session) saveSession()
       } else {
         clear()
         stored = false
@@ -99,6 +103,7 @@ export function createIdentity(deps: IdentityDeps): Identity {
       anon = uuid()
       session = undefined
       remove(SESSION)
+      trusted = false
       if (persist) saveAnon()
     },
   }

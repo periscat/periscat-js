@@ -66,10 +66,11 @@ describe('createIdentity', () => {
   it('setConsent(false) in public clears keys and changes the id', () => {
     const { make, storage } = setup({ consent: true })
     const id = make()
-    id.touchSession()
+    const sess = id.touchSession().sessionId
     const before = id.current().anonymousId
     id.setConsent(false)
     expect(storage.data.size).toBe(0)
+    expect(id.touchSession().sessionId).not.toBe(sess)
     expect(id.current().anonymousId).not.toBe(before)
     expect(id.current().idMode).toBe('memory')
     id.touchSession()
@@ -248,5 +249,73 @@ describe('createIdentity', () => {
     const id = make()
     expect(id.current().anonymousId).not.toBe(raw)
     expect(storage.getItem('atalvik_anon')).toBe(id.current().anonymousId)
+  })
+
+  it('a stale stored session with a failing setItem keeps one id across calls', () => {
+    const { make, storage, clock } = setup({ consent: true })
+    storage.setItem('atalvik_session', JSON.stringify({ id: 'old', last: clock.t() - 60 * MIN }))
+    storage.setItem = () => {
+      throw new Error('full')
+    }
+    const id = make()
+    const a = id.touchSession()
+    expect(a.isNew).toBe(true)
+    expect(id.touchSession()).toEqual({ sessionId: a.sessionId, isNew: false })
+    expect(id.touchSession()).toEqual({ sessionId: a.sessionId, isNew: false })
+  })
+
+  it('reset with a failing removeItem still yields a new session', () => {
+    const { make, storage } = setup({ consent: true })
+    const id = make()
+    const s = id.touchSession().sessionId
+    storage.removeItem = () => {
+      throw new Error('x')
+    }
+    id.reset()
+    expect(id.touchSession().sessionId).not.toBe(s)
+  })
+
+  it('tabs share the session again once setItem recovers', () => {
+    const { make, storage } = setup({ consent: true })
+    const setItem = storage.setItem
+    storage.setItem = () => {
+      throw new Error('full')
+    }
+    const a = make()
+    const b = make()
+    a.touchSession()
+    storage.setItem = setItem
+    const s = a.touchSession()
+    expect(b.touchSession()).toEqual({ sessionId: s.sessionId, isNew: false })
+  })
+
+  it('setConsent(true) adopts a valid active stored session', () => {
+    const { make, storage, clock } = setup()
+    const id = make()
+    id.touchSession()
+    storage.setItem('atalvik_session', JSON.stringify({ id: 'tab-b', last: clock.t() }))
+    id.setConsent(true)
+    expect(id.touchSession()).toEqual({ sessionId: 'tab-b', isNew: false })
+  })
+
+  it.each([
+    ['expired', -31 * MIN],
+    ['in the future', 5 * MIN],
+  ])('setConsent(true) overwrites a stored session that is %s', (_n, delta) => {
+    const { make, storage, clock } = setup()
+    const id = make()
+    const mine = id.touchSession().sessionId
+    storage.setItem('atalvik_session', JSON.stringify({ id: 'tab-b', last: clock.t() + delta }))
+    id.setConsent(true)
+    expect(JSON.parse(storage.getItem('atalvik_session')!).id).toBe(mine)
+  })
+
+  it('a valid stored id with a failing setItem is still stored', () => {
+    const { make, storage } = setup({ site: 'app' })
+    storage.setItem('atalvik_anon', 'kept')
+    storage.setItem = () => {
+      throw new Error('full')
+    }
+    expect(make().current()).toEqual({ anonymousId: 'kept', idMode: 'stored' })
   })
 })
