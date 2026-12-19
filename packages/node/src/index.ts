@@ -45,6 +45,8 @@ export interface AtalvikNode {
   flush(): Promise<SendResult>
 }
 
+declare const __SDK_VERSION__: string // replaced at build time with the version in package.json
+
 const RESERVED = ['page_viewed', 'session_started']
 const QUEUE_MAX = 1000
 const BATCH_BYTES = 200_000
@@ -93,6 +95,7 @@ function build(options: NodeOptions): AtalvikNode {
     url: normalizeHost(opt('host')) + '/v1/events',
     key,
     mode: 'secret',
+    sdk: { name: '@atalvik/node', version: __SDK_VERSION__ },
     fetch: (input, init) => globalThis.fetch(input, init),
     sleep: () => new Promise((resolve) => setTimeout(resolve, RETRY_WAIT_MS)), // the single retry waits a fixed time
     now: () => new Date(),

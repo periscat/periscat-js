@@ -1,3 +1,5 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { createClient, type ClientEnv, type WebOptions } from './client.ts'
 
@@ -91,6 +93,16 @@ describe('disabled client', () => {
     setup({ key: 'atk_sec_test' })
     expect(warn).not.toHaveBeenCalled()
     warn.mockRestore()
+  })
+})
+
+describe('wire format', () => {
+  it('names the SDK and its real version in every request', async () => {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    const s = setup()
+    s.client.track('a_b')
+    await s.client.flush()
+    expect(s.bodies()[0].sdk).toEqual({ name: '@atalvik/web', version: pkg.version })
   })
 })
 

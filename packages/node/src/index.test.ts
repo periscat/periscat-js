@@ -1,5 +1,6 @@
 /// <reference types="node" />
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -377,6 +378,17 @@ describe('concurrent flushes', () => {
   })
 })
 
+describe('wire format', () => {
+  it('names the SDK and its real version in every request', async () => {
+    const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+    const s = await serve()
+    const node = make(s.host)
+    node.track({ name: 'a_b' })
+    await node.flush()
+    expect(s.hits[0]!.body.sdk).toEqual({ name: '@atalvik/node', version: pkg.version })
+  })
+})
+
 describe('failures', () => {
   it('retries once after 200 ms, resolves failed, and the next flush sends only the new event', async () => {
     let healthy = false
@@ -634,7 +646,7 @@ describe('process lifetime', () => {
   const src = new URL('./index.ts', import.meta.url).href
   const run = (code: string) =>
     new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
-      const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', 'globalThis.__SDK_VERSION__ = "0.0.0"\n' + code], {
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 8000,
       })

@@ -8,6 +8,8 @@ export interface Transport {
   sleep: (ms: number) => Promise<void>
   now: () => Date
   timeoutMs: number
+  /** Which SDK and version sends: part of every request. */
+  sdk: { name: string; version: string }
 }
 
 const DELAYS = [1000, 4000, 16000]
@@ -34,7 +36,7 @@ export async function sendBatch(
         await t.sleep(wait)
       }
       if (opts.cancelled?.()) return failed
-      const batch: Batch = { v: 1, sentAt: t.now().toISOString(), events }
+      const batch: Batch = { v: 1, sentAt: t.now().toISOString(), sdk: t.sdk, events }
       if (pub) batch.key = t.key
       const body = JSON.stringify(batch)
       const ctl = new AbortController()

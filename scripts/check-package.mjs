@@ -77,6 +77,16 @@ function inspect(name, files, rootLicense) {
   }
   for (const s of INSTALL_SCRIPTS) if (manifest.scripts?.[s]) problems.push(`declares the ${s} script`)
 
+  // the SDK names itself in every request: the bundle must carry the version the manifest publishes
+  const sdkName = `@atalvik/${name}`
+  for (const p of ['dist/index.js', 'dist/index.cjs']) {
+    const code = get(p)
+    if (code === undefined) continue
+    if (code.includes('__SDK_VERSION__')) problems.push(`${p} still contains the __SDK_VERSION__ placeholder`)
+    const carried = new RegExp(`name\\s*:\\s*${JSON.stringify(sdkName)}\\s*,\\s*version\\s*:\\s*${JSON.stringify(manifest.version)}`)
+    if (!carried.test(code)) problems.push(`${p} does not carry ${sdkName} version ${manifest.version} (rebuild after changing the version)`)
+  }
+
   for (const f of files) {
     const text = f.data.toString('utf8')
     if (text.includes('@atalvik/core')) problems.push(`${f.path} references @atalvik/core`)

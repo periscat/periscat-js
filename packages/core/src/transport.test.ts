@@ -21,6 +21,7 @@ function make(fetchImpl: (...a: any[]) => any, over: Partial<Transport> = {}) {
     fetch: fetch as unknown as typeof globalThis.fetch,
     sleep: async (ms) => void sleeps.push(ms),
     now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, tick++)),
+    sdk: { name: '@atalvik/web', version: '9.9.9' },
     timeoutMs: 1000,
     ...over,
   }
@@ -302,5 +303,16 @@ describe('sendBatch', () => {
       expect(fetch).toHaveBeenCalledTimes(2)
       expect(sleeps).toEqual([1000])
     })
+  })
+
+  it('names the SDK in every request, in both modes, inside the 512 envelope bytes', async () => {
+    for (const mode of ['public', 'secret'] as const) {
+      const { t, fetch } = make(async () => reply(202, {}), { mode, key: 'atk_pub_' + 'x'.repeat(64) })
+      await sendBatch(t, events)
+      const body = JSON.parse(fetch.mock.calls[0]![1].body)
+      expect(body.sdk).toEqual({ name: '@atalvik/web', version: '9.9.9' })
+      const envelope = new TextEncoder().encode(JSON.stringify({ ...body, events: [] })).length
+      expect(envelope).toBeLessThan(512)
+    }
   })
 })

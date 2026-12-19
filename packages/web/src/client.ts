@@ -11,6 +11,7 @@ import {
   type Props,
   type Transport,
 } from '@atalvik/core'
+import { SDK } from './sdk.ts'
 import { createIdentity, type Site } from './identity.ts'
 
 export interface WebOptions {
@@ -103,6 +104,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     sleep: env.sleep,
     now: () => new Date(env.now()),
     timeoutMs: 10_000,
+    sdk: SDK,
   }
   const identity = createIdentity({ site, consent: typeof o.consent === 'boolean' ? o.consent : undefined, ...(env.storage && { storage: env.storage }), uuid: env.uuid, now: env.now })
 

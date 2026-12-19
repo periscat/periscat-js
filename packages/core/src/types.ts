@@ -22,6 +22,7 @@ export interface AtalvikEvent {
 export interface Batch {
   v: 1
   key?: string
+  sdk: { name: string; version: string }
   sentAt: string
   events: AtalvikEvent[]
 }
