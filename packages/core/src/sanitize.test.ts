@@ -92,3 +92,16 @@ test('normalizePath keeps optional route parameters and still cuts a real query'
   expect(normalizePath('/users/:id?#top')).toBe('/users/:id')
   expect(normalizePath('/search?q=ana@example.com')).toBe('/search')
 })
+
+test('a supplied pattern keeps long literal segments and masks digits, uuids, emails and long segments with a digit', () => {
+  expect(normalizePath('/clientes/organizacion-internacional-de-comercio?q=1#h', true)).toBe('/clientes/organizacion-internacional-de-comercio')
+  expect(normalizePath('/a/550e8400-e29b-41d4-a716-446655440000/12/x@y.co/z%40y.co', true)).toBe('/a/:id/:id/:id/:id')
+  expect(normalizePath('/a/abcdefghijklmnopqrstuvwx9', true)).toBe('/a/:id')
+  expect(normalizePath('/clientes/organizacion-internacional-de-comercio')).toBe('/clientes/:id')
+})
+
+test('cleanId rejects an encoded @', () => {
+  expect(cleanId('ana%40example.com')).toBeUndefined()
+  expect(cleanId('a%40b')).toBeUndefined()
+  expect(cleanId('usr_1')).toBe('usr_1')
+})

@@ -4,7 +4,8 @@ import { createClient, isDisabled, NOOP, type AtalvikWeb, type Client, type Clie
 export type { Props } from '@atalvik/core'
 export type { AtalvikWeb, WebOptions }
 
-const instances = new Map<string, Client>()
+const instances = new Map<string, { client: Client; options: WebOptions }>()
+const SETTINGS = ['site', 'consent', 'appVersion', 'autoPageViews', 'routePattern'] as const
 
 function readStorage(w: Window): Storage | undefined {
   try {
@@ -44,10 +45,14 @@ export function createAtalvik(options: WebOptions): AtalvikWeb {
     if (!w || !env) return NOOP
     const id = `${options?.key}|${normalizeHost(options?.host)}`
     const known = instances.get(id)
-    if (known) return known
+    if (known) {
+      if (options.debug === true && SETTINGS.some((k) => (k === 'site' ? known.options.site === 'app' !== (options.site === 'app') : known.options[k] !== options[k])))
+        console.warn('[atalvik] createAtalvik was called again with the same key and host but other options; the first client is kept and the new options are ignored')
+      return known.client
+    }
     const client = createClient(options, env)
     if (isDisabled(client)) return client
-    instances.set(id, client)
+    instances.set(id, { client, options: { ...options } })
     watch(w, client, options.autoPageViews !== false)
     return client
   } catch {
@@ -84,5 +89,6 @@ function watch(w: Window, client: Client, views: boolean) {
     }
   }
   w.addEventListener('popstate', view)
+  w.addEventListener('pageshow', (e) => (e as PageTransitionEvent).persisted && client.revive())
   view()
 }

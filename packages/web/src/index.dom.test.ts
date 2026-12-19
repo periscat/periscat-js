@@ -184,4 +184,51 @@ describe('createAtalvik in a browser', () => {
     await client.flush()
     expect(views()).toHaveLength(1)
   })
+
+  it('counts a view when a page returns from the back/forward cache, even at the same path', async () => {
+    ;(await load())({ key: 'atk_pub_a', host: host() })
+    await tick()
+    const show = (persisted: boolean) => window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted }))
+    show(false)
+    await tick()
+    expect(views()).toHaveLength(0) // nothing sent yet, nothing new queued
+    show(true)
+    await tick()
+    document.dispatchEvent(new Event('visibilitychange')) // visible again does not count
+    window.dispatchEvent(new Event('pagehide'))
+    expect(views().map((e) => e.path)).toEqual(['/start', '/start'])
+  })
+
+  it('does not count pageshow views with autoPageViews false', async () => {
+    ;(await load())({ key: 'atk_pub_a', host: host(), autoPageViews: false })
+    window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+    await tick()
+    window.dispatchEvent(new Event('pagehide'))
+    expect(views()).toHaveLength(0)
+  })
+
+  describe('a second call with the same key and host but other options', () => {
+    const warns = () => vi.spyOn(console, 'warn').mockImplementation(() => {})
+    it('warns under debug, returns the first client and prints no values', async () => {
+      const warn = warns()
+      const create = await load()
+      const h = host()
+      const first = create({ key: 'atk_pub_a', host: h, site: 'app', appVersion: 'v-secret-1' })
+      const second = create({ key: 'atk_pub_a', host: h, site: 'public', appVersion: 'v-secret-2', debug: true })
+      expect(second).toBe(first)
+      expect(warn).toHaveBeenCalledTimes(1)
+      expect(JSON.stringify(warn.mock.calls)).not.toMatch(/secret|atk_pub_a|t\d+\.example/)
+    })
+
+    it('stays silent without debug and when the options are the same', async () => {
+      const warn = warns()
+      const create = await load()
+      const h = host()
+      const rp = () => '/x'
+      create({ key: 'atk_pub_a', host: h, routePattern: rp, debug: true })
+      create({ key: 'atk_pub_a', host: h, routePattern: rp, debug: true })
+      create({ key: 'atk_pub_a', host: h, routePattern: () => '/x' })
+      expect(warn).not.toHaveBeenCalled()
+    })
+  })
 })

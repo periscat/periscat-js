@@ -333,7 +333,7 @@ describe('account', () => {
     expect(e.accountId).toBe('acc_1')
   })
 
-  it('drops an account name that looks like an email, and ignores an invalid id with its name', async () => {
+  it('drops an account name that looks like an email, and an invalid id clears the account with its name', async () => {
     const s = setup()
     s.client.setAccount('acc_1', 'ana@example.com')
     s.client.track('a_b')
@@ -342,7 +342,7 @@ describe('account', () => {
     await s.client.flush()
     const ev = s.sent()
     expect(ev.every((e) => e.accountName === undefined)).toBe(true)
-    expect(ev.find((e) => e.name === 'c_d').accountId).toBe('acc_1')
+    expect(ev.find((e) => e.name === 'c_d').accountId).toBeUndefined()
   })
 
   it('app stamps queued events without account; public does not', async () => {
@@ -710,5 +710,275 @@ describe('flushOnExit', () => {
     const later = s.sent().map((e) => e.id)
     expect(later.length).toBeGreaterThan(0)
     expect(later.filter((id) => firstIds.has(id))).toEqual([])
+  })
+})
+
+function pair(options: Partial<WebOptions> = {}) {
+  const storage = fakeStorage()
+  const tab = (tag: string) => {
+    let k = 0
+    return setup(options, { storage, uuid: () => `${tag}-${++k}` })
+  }
+  return { storage, a: tab('a'), b: tab('b'), tab }
+}
+const last = (s: ReturnType<typeof setup>, name: string) => s.sent().filter((e) => e.name === name).at(-1)
+
+describe('consent not known yet', () => {
+  it('public without consent never touches storage', async () => {
+    const s = setup()
+    s.client.track('a_b')
+    s.client.identify('usr_1')
+    s.client.reset()
+    await s.client.flush()
+    for (const f of [s.storage.getItem, s.storage.setItem, s.storage.removeItem]) expect(f).not.toHaveBeenCalled()
+    s.client.setConsent(false) // the one explicit answer that deletes
+    expect(s.storage.removeItem).toHaveBeenCalled()
+    expect(s.sent().every((e) => e.idMode === 'memory' || e.userId)).toBe(true)
+  })
+
+  it('two loads that answer the banner later share one id and one session', async () => {
+    const { a, b, storage } = pair()
+    a.client.track('a_b')
+    b.client.track('a_b')
+    expect(storage.data.size).toBe(0)
+    a.client.setConsent(true)
+    b.client.setConsent(true)
+    a.client.track('c_d')
+    b.client.track('c_d')
+    await Promise.all([a.client.flush(), b.client.flush()])
+    const [x, y] = [last(a, 'c_d'), last(b, 'c_d')]
+    expect(y.anonymousId).toBe(x.anonymousId)
+    expect(y.sessionId).toBe(x.sessionId)
+    expect(y.idMode).toBe('stored')
+  })
+})
+
+describe('other tabs', () => {
+  it('public: withdrawal in tab A is not undone by tab B', async () => {
+    const { a, b, storage } = pair({ consent: true })
+    a.client.track('x_y')
+    b.client.track('before')
+    a.client.setConsent(false)
+    expect(storage.data.size).toBe(0)
+    b.client.track('after')
+    await b.client.flush()
+    expect(b.sent().map((e) => e.name)).toEqual(['session_started', 'after']) // 'before' was discarded, a new session started
+    expect(b.sent().every((e) => e.idMode === 'memory')).toBe(true)
+    expect(storage.data.size).toBe(0)
+  })
+
+  it('public: tab B stops the retries of a cycle when it notices the withdrawal', async () => {
+    const gates: (() => void)[] = []
+    const { a, tab, storage } = pair({ consent: true })
+    const b = setup({ consent: true }, { storage, sleep: () => new Promise<void>((r) => gates.push(r)) })
+    b.fetchMock.mockImplementation(async () => new Response('', { status: 503 }))
+    b.client.track('a_b')
+    const p = b.client.flush()
+    await vi.waitFor(() => expect(gates).toHaveLength(1))
+    a.client.setConsent(false)
+    b.client.track('c_d')
+    gates.forEach((g) => g())
+    await p
+    expect(b.fetchMock).toHaveBeenCalledTimes(1)
+    void tab
+  })
+
+  it('app: reset() in A, an event in B, reload of A, and person 2 does not get person 1 session', async () => {
+    const { a, b, storage, tab } = pair({ site: 'app' })
+    a.client.identify('p1')
+    b.client.identify('p1')
+    a.client.track('a_b')
+    b.client.track('a_b')
+    await Promise.all([a.client.flush(), b.client.flush()])
+    const session1 = last(a, 'a_b').sessionId
+    expect(last(b, 'a_b').sessionId).toBe(session1)
+    a.client.reset()
+    expect(storage.data.get('atalvik_anon')).toBeDefined()
+    b.client.track('c_d')
+    await b.client.flush()
+    expect(last(b, 'c_d').sessionId).not.toBe(session1)
+    const a2 = tab('a2')
+    a2.client.identify('p2')
+    a2.client.track('e_f')
+    await a2.client.flush()
+    expect(a2.sent().every((e) => e.userId === 'p2' && e.sessionId !== session1)).toBe(true)
+    expect(JSON.parse(storage.data.get('atalvik_session')!).id).not.toBe(session1)
+  })
+
+  it('app: an id that someone cleared is created again with a new session', async () => {
+    const { b, storage } = pair({ site: 'app' })
+    b.client.track('a_b')
+    storage.data.delete('atalvik_anon')
+    b.client.track('c_d')
+    await b.client.flush()
+    expect(storage.data.get('atalvik_anon')).toBeDefined()
+    expect(b.sent().map((e) => e.name)).toEqual(['session_started', 'a_b', 'session_started', 'c_d'])
+  })
+
+  it('a readable but unwritable storage does not create a new session per event', async () => {
+    const { b, storage } = pair({ consent: true })
+    storage.data.clear()
+    storage.setItem.mockImplementation(() => {
+      throw new Error('full')
+    })
+    const c = setup({ consent: true }, { storage })
+    c.client.track('a_b')
+    c.client.track('c_d')
+    c.client.track('e_f')
+    await c.client.flush()
+    expect(c.sent().filter((e) => e.name === 'session_started')).toHaveLength(1)
+    void b
+  })
+})
+
+describe('screens', () => {
+  it('page(/a) then page(/b) at one URL are two views; the same call twice is one', async () => {
+    const s = setup()
+    s.client.page('/a')
+    s.client.page('/a')
+    s.client.page('/b')
+    await s.client.flush()
+    expect(s.sent().filter((e) => e.name === 'page_viewed').map((e) => e.path)).toEqual(['/a', '/b'])
+  })
+
+  it('/ventas/1 then /ventas/2 stay two views', async () => {
+    const s = setup()
+    s.state.path = '/ventas/1'
+    s.client.page()
+    s.state.path = '/ventas/2'
+    s.client.page()
+    await s.client.flush()
+    expect(s.sent().filter((e) => e.name === 'page_viewed')).toHaveLength(2)
+  })
+
+  it('a supplied pattern keeps long literal segments; a raw path does not', async () => {
+    const s = setup()
+    s.client.page('/clientes/organizacion-internacional-de-comercio?x=1#h')
+    s.state.path = '/clientes/organizacion-internacional-de-comercio'
+    s.client.page()
+    await s.client.flush()
+    expect(s.sent().filter((e) => e.name === 'page_viewed').map((e) => e.path)).toEqual([
+      '/clientes/organizacion-internacional-de-comercio',
+      '/clientes/:id',
+    ])
+  })
+
+  it.each([
+    ['/u/123/x', '/u/:id/x'],
+    ['/u/550e8400-e29b-41d4-a716-446655440000', '/u/:id'],
+    ['/u/ana@example.com', '/u/:id'],
+    ['/u/ana%40example.com', '/u/:id'],
+    ['/u/abcdefghijklmnopqrstuvwx9', '/u/:id'],
+    ['/u/abcdefghijklmnopqrstuvwxy', '/u/abcdefghijklmnopqrstuvwxy'],
+  ])('supplied pattern %s becomes %s', async (given, expected) => {
+    const s = setup()
+    s.client.page(given)
+    await s.client.flush()
+    expect(s.sent().find((e) => e.name === 'page_viewed').path).toBe(expected)
+  })
+
+  it('routePattern results keep long literal segments too', async () => {
+    const s = setup({ routePattern: () => '/configuracion-de-notificaciones-avanzadas' })
+    s.client.page()
+    await s.client.flush()
+    expect(s.sent().find((e) => e.name === 'page_viewed').path).toBe('/configuracion-de-notificaciones-avanzadas')
+  })
+})
+
+describe('invalid ids', () => {
+  it('identify with an invalid id clears the previous user, as reset does', async () => {
+    const s = setup({ site: 'app' })
+    s.client.identify('p1')
+    s.client.setAccount('acc_1')
+    s.client.identify('ana@example.com')
+    s.client.track('a_b')
+    await s.client.flush()
+    const e = last(s, 'a_b')
+    expect(e.userId).toBeUndefined()
+    expect(e.accountId).toBeUndefined()
+    expect(e.anonymousId).toBeDefined()
+  })
+
+  it('setAccount with an invalid id clears the account', async () => {
+    const s = setup({ site: 'app' })
+    s.client.setAccount('acc_1', 'Acme')
+    s.client.setAccount('x@y.co')
+    s.client.track('a_b')
+    await s.client.flush()
+    expect(s.sent().every((e) => e.accountId === undefined && e.accountName === undefined)).toBe(true)
+  })
+
+  it('warns under debug without printing the value', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = setup({ debug: true })
+    s.client.identify('ana@example.com')
+    s.client.setAccount('secret%40example.com')
+    expect(warn).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(/ana|secret|example/)
+    warn.mockRestore()
+  })
+
+  it('stays silent without debug', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = setup()
+    s.client.identify('ana@example.com')
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
+  })
+})
+
+describe('accountName on stamped events', () => {
+  it('app: goes on the first stamped event, not on a later one', async () => {
+    const s = setup({ site: 'app' })
+    s.client.track('a_b')
+    s.client.setAccount('acc_1', 'Acme')
+    s.client.track('c_d')
+    await s.client.flush()
+    expect(s.sent().map((e) => [e.name, e.accountName])).toEqual([
+      ['session_started', 'Acme'],
+      ['a_b', undefined],
+      ['c_d', undefined],
+    ])
+  })
+
+  it('public: a withdrawal that discards the carrier makes the name pending again', async () => {
+    const s = setup({ consent: true })
+    s.client.setAccount('acc_1', 'Acme')
+    s.client.track('a_b')
+    s.client.setConsent(false)
+    s.client.track('c_d')
+    await s.client.flush()
+    expect(s.sent().map((e) => [e.name, e.accountName])).toEqual([
+      ['session_started', 'Acme'],
+      ['c_d', undefined],
+    ])
+  })
+
+  it('public: a delivered carrier is not repeated after a withdrawal', async () => {
+    const s = setup({ consent: true })
+    s.client.setAccount('acc_1', 'Acme')
+    s.client.track('a_b')
+    await s.client.flush()
+    s.client.setConsent(false)
+    s.client.track('c_d')
+    await s.client.flush()
+    expect(s.sent().filter((e) => e.accountName)).toHaveLength(1)
+  })
+})
+
+describe('events while a cancelled cycle waits to retry', () => {
+  it('are delivered', async () => {
+    const gates: (() => void)[] = []
+    const s = setup({ consent: true }, { sleep: () => new Promise<void>((r) => gates.push(r)) })
+    s.fetchMock.mockImplementationOnce(async () => new Response('', { status: 503 }))
+    s.client.track('a_b')
+    const p = s.client.flush()
+    await vi.waitFor(() => expect(gates).toHaveLength(1))
+    s.client.setConsent(false)
+    s.client.track('c_d')
+    gates.forEach((g) => g())
+    await p
+    await s.client.flush()
+    expect(s.sent().map((e) => e.name)).toContain('c_d')
   })
 })

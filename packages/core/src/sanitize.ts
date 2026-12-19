@@ -8,7 +8,7 @@ export const isValidName = (name: unknown): name is string => typeof name === 's
 
 export function cleanId(id: unknown): string | undefined {
   const s = typeof id === 'number' && isFinite(id) ? String(id) : id
-  return typeof s === 'string' && s.trim() !== '' && s.length <= 128 && !s.includes('@') ? s : undefined
+  return typeof s === 'string' && s.trim() !== '' && s.length <= 128 && !s.includes('@') && !/%40/i.test(s) ? s : undefined
 }
 
 /** Text kept as a value: cut to `max`, or undefined when it looks like an email address (also `%40`-encoded) or a JWT. */
@@ -46,7 +46,14 @@ export function cleanProps(props: unknown): Props | undefined {
   return n ? out : undefined
 }
 
-export function normalizePath(path: string): string {
+const UUID = /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i
+
+/**
+ * The path without query or hash, with identifier-like segments replaced by `:id`.
+ * A raw path (from the address bar) masks every segment over 24 characters; a `supplied` one (a route pattern
+ * written by the developer) keeps long literal segments and masks one over 24 characters only if it has a digit.
+ */
+export function normalizePath(path: string, supplied = false): string {
   const hashless = String(path).split('#')[0]!
   let end = hashless.length
   for (let i = hashless.indexOf('?'); i >= 0; i = hashless.indexOf('?', i + 1)) {
@@ -62,7 +69,8 @@ export function normalizePath(path: string): string {
     try {
       d = decodeURIComponent(raw)
     } catch {}
-    return /^\d+$/.test(d) || d.length > 24 || /@|%40/i.test(raw + d) ? ':id' : raw
+    const long = supplied ? d.length > 24 && /\d/.test(d) : d.length > 24
+    return /^\d+$/.test(d) || long || (supplied && UUID.test(d)) || /@|%40/i.test(raw + d) ? ':id' : raw
   })
   return '/' + segs.join('/')
 }

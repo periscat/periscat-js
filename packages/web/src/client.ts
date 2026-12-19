@@ -42,7 +42,7 @@ export interface ClientEnv {
   sleep: (ms: number) => Promise<void>
   setTimer: (fn: () => void, ms: number) => () => void
 }
-export type Client = AtalvikWeb & { flushOnExit(): void }
+export type Client = AtalvikWeb & { flushOnExit(): void; revive(): void }
 
 export const NOOP: Client = {
   identify() {},
@@ -53,6 +53,7 @@ export const NOOP: Client = {
   reset() {},
   flush: () => Promise.resolve(),
   flushOnExit() {},
+  revive() {},
 }
 const RESERVED = ['page_viewed', 'session_started']
 const QUEUE_MAX = 200
@@ -103,7 +104,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     now: () => new Date(env.now()),
     timeoutMs: 10_000,
   }
-  const identity = createIdentity({ site, consent: o.consent === true, ...(env.storage && { storage: env.storage }), uuid: env.uuid, now: env.now })
+  const identity = createIdentity({ site, consent: typeof o.consent === 'boolean' ? o.consent : undefined, ...(env.storage && { storage: env.storage }), uuid: env.uuid, now: env.now })
 
   let queue: Entry[] = []
   let flight: Entry[] = []
@@ -113,6 +114,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
   let userId: string | undefined
   let accountId: string | undefined
   let accountName: string | undefined
+  let carrier: { e: AtalvikEvent; n: string } | undefined
   let userEpoch = 0
   let acctEpoch = 0
   let outstanding = 0 // keepalive bytes of exit requests not yet settled
@@ -127,16 +129,22 @@ function build(o: WebOptions, env: ClientEnv): Client {
         p = routePattern?.()
       } catch {}
     }
-    return normalizePath(typeof p === 'string' ? p : env.path())
+    return typeof p === 'string' ? normalizePath(p, true) : normalizePath(env.path())
   }
 
+  // the account name rides on the first event that gets the account id; if a withdrawal discards it, it is pending again
+  const carry = (e: AtalvikEvent) => {
+    if (!accountName) return
+    e.accountName = accountName
+    carrier = { e, n: accountName }
+    accountName = undefined
+  }
   const make = (name: string, sessionId: string, path: string, props?: Props): AtalvikEvent => {
     const e: AtalvikEvent = { id: env.uuid(), name, ts: new Date(env.now()).toISOString(), actor: 'user', sessionId, path }
     if (userId) e.userId = userId
     else Object.assign(e, identity.current())
     if (accountId) e.accountId = accountId
-    if (accountName) e.accountName = accountName
-    accountName = undefined
+    if (accountId) carry(e)
     if (props) e.props = props
     if (appVersion) e.appVersion = appVersion
     return e
@@ -182,7 +190,21 @@ function build(o: WebOptions, env: ClientEnv): Client {
     if (queue.length >= SEND_AT) void send()
     else arm()
   }
+  // consent withdrawn (here or in another tab): everything pending was made under the stored identifier or session
+  const withdraw = () => {
+    if (!consented) return
+    consented = false
+    withdrawals++
+    if (carrier && [...queue, ...flight].some((x) => x.e === carrier!.e)) accountName = carrier.n
+    carrier = undefined
+    queue = []
+    flight = []
+    exited.clear()
+    cancel?.()
+    cancel = undefined
+  }
   const emit = (name: string, path: string, props?: Props) => {
+    if (identity.sync()) withdraw()
     const { sessionId, isNew } = identity.touchSession()
     const out = []
     if (isNew) out.push(make('session_started', sessionId, path))
@@ -191,7 +213,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
   }
 
   const reset = () => {
-    userId = accountId = accountName = lastPath = undefined
+    userId = accountId = accountName = carrier = lastPath = undefined
     userEpoch++
     acctEpoch++
     identity.reset()
@@ -200,7 +222,12 @@ function build(o: WebOptions, env: ClientEnv): Client {
   const api: Client = {
     identify(raw) {
       const id = cleanId(raw)
-      if (!id || id === userId) return
+      if (!id) {
+        warn('invalid user id ignored')
+        if (userId) reset() // never let later events go to the previous person
+        return
+      }
+      if (id === userId) return
       if (userId) reset()
       userId = id
       if (site !== 'app') return
@@ -213,39 +240,48 @@ function build(o: WebOptions, env: ClientEnv): Client {
     },
     setAccount(raw, name) {
       const id = cleanId(raw)
-      if (!id) return
-      if (accountId && accountId !== id) acctEpoch++
+      if (!id) {
+        warn('invalid account id ignored')
+        accountId = accountName = carrier = undefined
+        acctEpoch++
+        return
+      }
+      if (accountId && accountId !== id) {
+        acctEpoch++
+        carrier = undefined
+      }
       const same = id === accountId
       accountId = id
       const n = cleanProps({ n: name })?.n
       if (name !== undefined || !same) accountName = typeof n === 'string' ? n : undefined
       if (site !== 'app') return
-      for (const x of queue) if (x.acct === acctEpoch && !x.e.accountId) x.e.accountId = id
+      for (const x of queue) {
+        if (x.acct !== acctEpoch || x.e.accountId) continue
+        x.e.accountId = id
+        carry(x.e)
+      }
     },
     track(name, props) {
       if (!isValidName(name) || RESERVED.includes(name)) return
       emit(name, pattern(), cleanProps(props))
     },
     page(given) {
-      const raw = env.path()
-      if (raw === lastPath) return
-      lastPath = raw
-      emit('page_viewed', pattern(given))
+      const path = pattern(given)
+      const key = `${env.path()}\n${path}` // the same URL under another pattern is another screen (hash routers, wizards)
+      if (key === lastPath) return
+      lastPath = key
+      emit('page_viewed', path)
+    },
+    /** A page restored from the back/forward cache is a new view even at the same path. */
+    revive() {
+      lastPath = undefined
+      api.page()
     },
     setConsent(granted) {
       identity.setConsent(!!granted)
       if (site !== 'public') return
       if (granted) consented = true
-      else if (consented) {
-        // everything pending was made under the stored identifier or session: drop it all and stop its retries
-        consented = false
-        withdrawals++
-        queue = []
-        flight = []
-        exited.clear()
-        cancel?.()
-        cancel = undefined
-      }
+      else withdraw()
     },
     reset,
     async flush() {
