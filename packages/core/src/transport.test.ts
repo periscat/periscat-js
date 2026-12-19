@@ -1,0 +1,182 @@
+import { describe, expect, it, vi } from 'vitest'
+import { sendBatch, type Transport } from './transport.ts'
+import type { AtalvikEvent } from './types.ts'
+
+const events: AtalvikEvent[] = [
+  { id: 'a', name: 'one', ts: '2026-01-01T00:00:00.000Z', actor: 'user' },
+  { id: 'b', name: 'two', ts: '2026-01-01T00:00:01.000Z', actor: 'user' },
+]
+
+const reply = (status: number, body?: unknown) =>
+  new Response(typeof body === 'string' ? body : JSON.stringify(body ?? {}), { status })
+
+function make(fetchImpl: (...a: any[]) => any, over: Partial<Transport> = {}) {
+  const fetch = vi.fn(fetchImpl)
+  const sleeps: number[] = []
+  let tick = 0
+  const t: Transport = {
+    url: 'https://example.test/v1/events',
+    key: 'atk_pub_test',
+    mode: 'public',
+    fetch: fetch as unknown as typeof globalThis.fetch,
+    sleep: async (ms) => void sleeps.push(ms),
+    now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, tick++)),
+    timeoutMs: 1000,
+    ...over,
+  }
+  return { t, fetch, sleeps }
+}
+const bodyOf = (fetch: ReturnType<typeof vi.fn>, call = 0) => JSON.parse(fetch.mock.calls[call]![1].body)
+
+describe('sendBatch', () => {
+  it('sends public mode as text/plain with key in the body', async () => {
+    const { t, fetch } = make(async () => reply(202, { accepted: 2, rejected: [] }))
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+    const [url, init] = fetch.mock.calls[0]!
+    expect(url).toBe(t.url)
+    expect(init.method).toBe('POST')
+    expect(init.credentials).toBe('omit')
+    expect(init.headers['Content-Type']).toBe('text/plain')
+    expect(init.headers.Authorization).toBeUndefined()
+    expect(init.keepalive).toBeUndefined()
+    const body = JSON.parse(init.body)
+    expect(body.v).toBe(1)
+    expect(body.key).toBe('atk_pub_test')
+    expect(body.events).toEqual(events)
+    expect(typeof body.sentAt).toBe('string')
+  })
+
+  it('sends secret mode as json with bearer and no key in the body', async () => {
+    const { t, fetch } = make(async () => reply(202, { accepted: 2, rejected: [] }), {
+      mode: 'secret',
+      key: 'atk_sec_test',
+    })
+    await sendBatch(t, events)
+    const init = fetch.mock.calls[0]![1]
+    expect(init.headers['Content-Type']).toBe('application/json')
+    expect(init.headers.Authorization).toBe('Bearer atk_sec_test')
+    expect('key' in JSON.parse(init.body)).toBe(false)
+  })
+
+  it('passes keepalive only when requested', async () => {
+    const { t, fetch } = make(async () => reply(202, { accepted: 2, rejected: [] }))
+    await sendBatch(t, events, { keepalive: true })
+    expect(fetch.mock.calls[0]![1].keepalive).toBe(true)
+  })
+
+  it('counts rejected events', async () => {
+    const { t } = make(async () =>
+      reply(202, { accepted: 1, rejected: [{ id: 'b', reason: 'unknown_event' }] }),
+    )
+    expect(await sendBatch(t, events)).toEqual({ accepted: 1, rejected: 1, failed: 0 })
+  })
+
+  it('calls fetch unbound', async () => {
+    let seen: unknown = 'unset'
+    const { t } = make(async function (this: unknown) {
+      seen = this
+      return reply(202, { accepted: 2, rejected: [] })
+    })
+    await sendBatch(t, events)
+    expect(seen).toBeUndefined()
+  })
+
+  it('retries 5xx with 1000, 4000, 16000 ms, same ids, new sentAt', async () => {
+    const { t, fetch, sleeps } = make(async () => reply(503))
+    expect(await sendBatch(t, events)).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).toHaveBeenCalledTimes(4)
+    expect(sleeps).toEqual([1000, 4000, 16000])
+    const sentAts = [0, 1, 2, 3].map((i) => bodyOf(fetch, i).sentAt)
+    expect(new Set(sentAts).size).toBe(4)
+    for (let i = 0; i < 4; i++) expect(bodyOf(fetch, i).events.map((e: AtalvikEvent) => e.id)).toEqual(['a', 'b'])
+  })
+
+  it('retries network errors then succeeds', async () => {
+    let n = 0
+    const { t, sleeps } = make(async () => {
+      if (n++ < 2) throw new TypeError('network')
+      return reply(202, { accepted: 2, rejected: [] })
+    })
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+    expect(sleeps).toEqual([1000, 4000])
+  })
+
+  it('retries 408 like a 5xx', async () => {
+    const { t, fetch } = make(async () => reply(408))
+    await sendBatch(t, events)
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
+
+  it('honors the retries option', async () => {
+    const { t, fetch, sleeps } = make(async () => reply(500))
+    expect(await sendBatch(t, events, { retries: 0 })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(sleeps).toEqual([])
+  })
+
+  it.each([300, 400, 401, 404, 413, 429])('makes a single attempt on %i', async (status) => {
+    const { t, fetch, sleeps } = make(async () => reply(status))
+    expect(await sendBatch(t, events)).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(sleeps).toEqual([])
+  })
+
+  it('times out a hung request and retries', async () => {
+    const { t, fetch } = make(
+      (_u, init) => new Promise((_res, rej) => init.signal.addEventListener('abort', () => rej(new Error('aborted')))),
+      { timeoutMs: 5 },
+    )
+    expect(await sendBatch(t, events, { retries: 1 })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts everything accepted when a 2xx body is not JSON', async () => {
+    const { t } = make(async () => reply(202, 'nope'))
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+  })
+
+  it.each([
+    [{ accepted: -1, rejected: [] }],
+    [{ accepted: 1.5, rejected: [] }],
+    [{ accepted: '2', rejected: [] }],
+    [{ accepted: 1, rejected: 'x' }],
+    [null],
+  ])('treats an invalid body %j as all accepted', async (body) => {
+    const { t } = make(async () => reply(200, body))
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+  })
+
+  it('counts a 2xx as delivered when reading the body fails', async () => {
+    const res = { status: 202, text: () => Promise.reject(new Error('cut')) }
+    const { t } = make(async () => res)
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+  })
+
+  it('makes no request for an empty array', async () => {
+    const { t, fetch } = make(async () => reply(202))
+    expect(await sendBatch(t, [])).toEqual({ accepted: 0, rejected: 0, failed: 0 })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('never rejects when fetch throws synchronously', async () => {
+    const { t } = make(() => {
+      throw new Error('sync')
+    })
+    expect(await sendBatch(t, events, { retries: 0 })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+  })
+
+  it('resolves failed when serialization throws', async () => {
+    const { t, fetch } = make(async () => reply(202))
+    const bad = [{ ...events[0]!, props: { n: 1n } }] as unknown as AtalvikEvent[]
+    expect(await sendBatch(t, bad)).toEqual({ accepted: 0, rejected: 0, failed: 1 })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('clears the timeout timer', async () => {
+    const clear = vi.spyOn(globalThis, 'clearTimeout')
+    const { t } = make(async () => reply(202, { accepted: 2, rejected: [] }))
+    await sendBatch(t, events)
+    expect(clear).toHaveBeenCalled()
+    clear.mockRestore()
+  })
+})
