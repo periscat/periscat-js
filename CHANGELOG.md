@@ -13,4 +13,6 @@ First version of both packages.
 - Event format v1, with limits of 20 properties per event, 200 characters per text value, 50 events and 200 KB per request.
 - Both packages have no runtime dependencies and no install scripts, and are published for ESM and CommonJS with types.
 - `debug: true` prints warnings, never the key or event data; with it, `@atalvik/node` also warns once each time its queue of 1000 events overflows.
+- Privacy: browser requests carry no `Referer` (`referrerPolicy: 'no-referrer'`). Withdrawing consent with `setConsent(false)` on a public site clears the whole queue, stops the retries of sends in progress and stops `flushOnExit` from resending them. Values that look like an email address now include `%40`-encoded ones, and `appVersion` goes through the same filter in both packages. Optional route parameters (`:lang?`) are kept in route patterns.
 - Release checks: `scripts/check-package.mjs` (contents of the package, install and compile as a customer) and `scripts/check-docs.mjs` (README code blocks match `examples/`).
+- Release: `RELEASING.md` describes the first-release setup (environment reviewers, trusted publishers, private vulnerability reporting); `scripts/publish-if-new.sh` skips a package whose version is already on npm.

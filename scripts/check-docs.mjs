@@ -1,5 +1,5 @@
 // Every ```ts / ```tsx block in the READMEs must be identical to a file in examples/ (or a region of one),
-// so the code in the docs is the code the type-check compiles.
+// so the code in the docs is the code the type-check compiles. Other fences may only be `sh`, and indented code blocks are not allowed.
 // A block is tied to its source by a comment on the line before it:
 //   <!-- example: examples/web.ts -->            the whole file
 //   <!-- example: examples/web.ts#identify -->   the lines between "// #region identify" and "// #endregion"
@@ -29,24 +29,39 @@ function source(ref) {
   return { text: normalize(all.slice(start + 1, end)) }
 }
 
+const PLAIN = ['sh'] // fences that are not compiled; anything else must be ts or tsx tied to an example
+const FENCE = /^ {0,3}(```+|~~~+)\s*([^\s`]*)/
+
 const problems = []
 for (const readme of READMES) {
   const doc = lines(readFileSync(join(root, readme), 'utf8'))
   for (let i = 0; i < doc.length; i++) {
-    if (!/^```tsx?$/.test(doc[i])) continue
     const at = `${readme}:${i + 1}`
-    const end = doc.findIndex((l, j) => j > i && l === '```')
-    const ref = /^<!-- example: (\S+) -->$/.exec(doc[i - 1] ?? '')?.[1]
+    const open = FENCE.exec(doc[i])
+    if (!open) {
+      // an indented block after a blank line is a code block in Markdown
+      if (/^( {4}|\t)\S/.test(doc[i]) && (i === 0 || doc[i - 1] === '')) problems.push(`${at}: indented code block; use a fenced block`)
+      continue
+    }
+    const [, marks, lang] = open
+    const end = doc.findIndex((l, j) => j > i && l.trim().startsWith(marks) && l.trim().replace(/[`~]/g, '') === '')
     if (end < 0) {
       problems.push(`${at}: the code block is not closed`)
-    } else if (!ref) {
-      problems.push(`${at}: the ts block has no "<!-- example: path -->" comment before it`)
-    } else {
-      const src = source(ref)
-      if (src.error) problems.push(`${at}: ${src.error}`)
-      else if (src.text !== normalize(doc.slice(i + 1, end))) problems.push(`${at}: differs from ${ref}`)
+      break
     }
-    if (end > 0) i = end
+    if (lang === 'ts' || lang === 'tsx') {
+      const ref = /^<!-- example: (\S+) -->$/.exec(doc[i - 1] ?? '')?.[1]
+      if (!ref) {
+        problems.push(`${at}: the ${lang} block has no "<!-- example: path -->" comment before it`)
+      } else {
+        const src = source(ref)
+        if (src.error) problems.push(`${at}: ${src.error}`)
+        else if (src.text !== normalize(doc.slice(i + 1, end))) problems.push(`${at}: differs from ${ref}`)
+      }
+    } else if (!PLAIN.includes(lang)) {
+      problems.push(`${at}: code fence "${lang || '(no language)'}" is not ts, tsx or sh`)
+    }
+    i = end
   }
 }
 

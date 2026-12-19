@@ -20,15 +20,17 @@ const SECRET = /atk_(?:pub|sec)_[A-Za-z0-9_-]{13,}/
 const RUNTIME_DEPS = ['dependencies', 'optionalDependencies', 'peerDependencies']
 const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall']
 
-// npm is npm.cmd on Windows, which needs a shell; arguments are quoted for it
-const quote = (a) => (win ? `"${a}"` : a)
-const run = (cmd, args, cwd) =>
-  execFileSync(win && cmd === 'npm' ? 'npm.cmd' : cmd, win ? args.map(quote) : args, {
+// npm is npm.cmd on Windows, which needs a shell (its arguments are quoted for it); everything else,
+// including node itself, runs without one so a path with spaces such as "C:\\Program Files" works
+const run = (cmd, args, cwd) => {
+  const shell = win && cmd === 'npm'
+  return execFileSync(shell ? 'npm.cmd' : cmd, shell ? args.map((a) => `"${a}"`) : args, {
     cwd,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    shell: win,
+    shell,
   })
+}
 
 // the files of a .tgz as { path (without the leading "package/"), data }
 function readTarball(file) {

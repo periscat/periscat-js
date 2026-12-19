@@ -8,7 +8,7 @@ Two small packages that send usage events to Atalvik: which screens and features
 
 | Package | Where it runs | Requirements |
 | --- | --- | --- |
-| `@atalvik/web` | Browser | A browser with `fetch` and `crypto.randomUUID`. Under 5 KB gzipped. |
+| `@atalvik/web` | Browser | A browser with `fetch` and `crypto.randomUUID`, which exists only in secure contexts (HTTPS or `localhost`). Under 5 KB gzipped. |
 | `@atalvik/node` | Servers, Lambda functions | Node.js 20 or later. |
 
 Neither has runtime dependencies or install scripts. Both ship TypeScript types and are published for ESM and CommonJS.
@@ -26,7 +26,7 @@ Install only the one you need. `pnpm add` and `yarn add` work too.
 
 | Key | Starts with | Where it goes |
 | --- | --- | --- |
-| Public | `atk_pub_` | In the browser. Anyone who opens your page can see it; it can only send events. |
+| Public | `atk_pub_` | In the browser. Anyone who opens your page can see it; it is meant only for sending events. |
 | Secret | `atk_sec_` | Only on the server, read from an environment variable. Never in code, in the repository, or in a bundle that reaches the browser. |
 
 Each package refuses the other kind of key: `@atalvik/web` ignores a secret key and `@atalvik/node` ignores a public one. With `debug: true` it says so in the console.
@@ -44,7 +44,9 @@ export const atalvik = createAtalvik({ key: 'atk_pub_your_key', site: 'public' }
 atalvik.track('quote_requested', { plan: 'pro', seats: 5 })
 ```
 
-With the default options, the module records `session_started` and a `page_viewed` on page load and on every route change (`pushState`, `replaceState` and the back button). Events are sent in batches: after 5 seconds, or as soon as 20 are waiting. When the page is closed or hidden, the oldest pending events are delivered, up to 60 KB. If a send fails because of a network or server error, it is retried up to 3 times, waiting 1, 4 and 16 seconds.
+With the default options, the module records `session_started` and a `page_viewed` on page load and on every route change (`pushState`, `replaceState` and the back button). Events are sent in batches: 5 seconds after the first waiting event arrives, or as soon as there are 20. When the page is closed or hidden, it tries to send the oldest pending events, up to 60 KB, with one `keepalive` request per batch and no retries. If a send fails because of a network or server error, it is retried up to 3 times, waiting 1, 4 and 16 seconds; each attempt waits up to 10 seconds.
+
+The browser queue holds up to 200 events; when it is full, the oldest are dropped. The events of a send that fails on its last retry are lost: they are not kept for later.
 
 Calling `createAtalvik` again with the same key and the same `host` (for example with hot reload or `React.StrictMode`) returns the same client: views and listeners are not duplicated.
 
@@ -57,7 +59,7 @@ Options:
 | `key` | | Public key. |
 | `site` | `'public'` | `'public'` or `'app'`. See the next section. |
 | `consent` | `false` | Whether the person already agreed to an identifier being stored in their browser. Only matters with `site: 'public'`. |
-| `appVersion` | | Your application's version, up to 64 characters. Added to every event. |
+| `appVersion` | | Your application's version, up to 64 characters; it goes through the same text filter as properties. Added to every event. |
 | `host` | `https://in.atalvik.com` | Where events are sent. |
 | `autoPageViews` | `true` | With `false` no views are recorded automatically; call `atalvik.page()` yourself. |
 | `routePattern` | | Function that returns the pattern of the current route. See below. |
@@ -72,7 +74,7 @@ Options:
 | For | Open sites: the people who arrive are anonymous. | Systems with a sign-in. |
 | Without consent | The anonymous identifier lives only in memory and lasts one page load. Nothing is written to the browser. | Always stored. |
 | With consent | The anonymous identifier and the session are stored in `localStorage` (`atalvik_anon` and `atalvik_session`). | Same. |
-| "Do Not Track" and Global Privacy Control | If the browser sends either, nothing is sent. | Not applied. |
+| "Do Not Track" and Global Privacy Control | If the browser sends either when the client is created, the module does nothing. | Not applied. |
 | `identify()` | Affects only later events. | Also assigns the user to the events that were still waiting. |
 
 In both cases only `localStorage` is used: there are no cookies, and requests are sent without credentials. If `localStorage` is blocked or full, the module keeps working in memory. A session ends after 30 minutes without activity.
@@ -94,7 +96,14 @@ export const accept = () => atalvik.setConsent(true)
 export const decline = () => atalvik.setConsent(false)
 ```
 
-`setConsent(false)` deletes what was stored and creates a new identifier in memory. Waiting events that carried a stored identifier are discarded.
+When consent was in effect (`consent: true` or an earlier `setConsent(true)`), `setConsent(false)`:
+
+- deletes the stored identifier and session and creates a new identifier in memory;
+- discards the whole event queue, including events identified with `identify()`, because they carry the stored session;
+- stops the retries of the sends in progress and does not start the batches of that send that had not gone out;
+- makes leaving the page resend none of the above.
+
+A request that has already left for the network cannot be recalled. Events you record afterwards are sent normally, with the in-memory identifier. Without consent in effect, `setConsent(false)` discards nothing, and with `site: 'app'` it changes nothing.
 
 ### Identifying users and accounts
 
@@ -105,7 +114,7 @@ atalvik.identify(user.id)
 atalvik.setAccount(account.id, account.name)
 ```
 
-Use your system's internal identifier, never an email address. An identifier that contains `@`, is empty or is longer than 128 characters is ignored. Once there is a `userId`, events no longer carry the anonymous identifier.
+Use your system's internal identifier, never an email address or other personal data. An identifier that contains `@`, is empty or is longer than 128 characters is ignored; the module does not recognize an email address written another way. Once there is a `userId`, events no longer carry the anonymous identifier.
 
 `accountName` is sent with the first event after `setAccount`, not with every event.
 
@@ -118,11 +127,11 @@ export function onSignOut() {
 }
 ```
 
-Call `reset()` on sign-out. It forgets the user and the account, ends the session and creates a new anonymous identifier. Without it, later events keep carrying the previous user and account, and the stored anonymous identifier stays the same for the next person who uses the browser. Events that were already waiting are sent with the data they had.
+Call `reset()` on sign-out. It forgets the user and the account, ends the session and creates a new anonymous identifier. Without it, later events keep carrying the previous user and account, and, if the anonymous identifier is stored in the browser, it stays the same for the next person who uses it. Events that were already waiting are sent with the data they had.
 
 ### Route pattern
 
-Navigation events carry the route as a pattern (`/users/:id`), without query parameters or hash. With `routePattern` you send your router's pattern; if you don't provide it, or the function returns `undefined` or throws, the real path is used. In both cases the module strips the query and the hash, and replaces with `:id` the segments made only of digits, the ones longer than 24 characters and the ones that contain `@`.
+Every browser event, page views and the ones from `track`, carries the route in `path`, without query parameters or hash. With `routePattern` you send your router's pattern (`/users/:id`); if you don't provide it, or the function returns `undefined` or throws, the real path is used. In both cases the module strips the query and the hash, and replaces with `:id` the segments made only of digits, the ones longer than 24 characters and the ones that contain `@`. An optional parameter such as `:lang?` is kept as `:lang`.
 
 The module calls `routePattern` shortly after each URL change, so the examples match `window.location.pathname` against the application's routes instead of depending on the router's internal state.
 
@@ -198,6 +207,8 @@ createAtalvik({
 
 TanStack Router writes parameters as `$userId`, so patterns arrive as `/users/$userId`.
 
+If the application is served under a prefix, `window.location.pathname` includes it: in React Router 5 and TanStack Router remove it before matching (with `basepath`, `router.matchRoutes` expects the path without it), and in React Router 7 pass it as the third argument, `matchRoutes(routes, pathname, basename)`.
+
 ## Server
 
 ### Lambda function
@@ -235,7 +246,7 @@ Create the client outside the handler so it is reused between invocations. `trac
 
 Failed events are not retried on the next `flush()`. Each attempt waits up to `timeoutMs` (3000 ms by default). After a network error, a timeout or a 5xx or 408 response it is retried once after 200 ms. If there is more than one batch (up to 50 events or 200 KB each), they are sent in parallel. The queue holds up to 1000 events; when it is full the oldest are dropped, and with `debug: true` a warning is printed once per fill.
 
-Options: `key`, `host`, `appVersion`, `debug` and `timeoutMs`, with the same meaning as in the browser. `actor: 'system'` marks events that no person did directly (scheduled jobs, webhooks); the default is `'user'`.
+Options: `key`, `host`, `appVersion` and `debug` mean the same as in the browser. `timeoutMs` exists only on the server; the browser waits up to 10 seconds per attempt and this cannot be changed. `actor: 'system'` marks events that no person did directly (scheduled jobs, webhooks); the default is `'user'`.
 
 ### Retrying without duplicates
 
@@ -251,11 +262,11 @@ atalvik.track({
 })
 ```
 
-If the module is not given an `id`, it generates a new UUID for every event. If your function is retried and records the same fact again, Atalvik would count it twice. Pass an `id` derived from the fact itself (the invoice or order identifier) and, if the fact already happened, its `ts`. Atalvik deduplicates by `id`. The `id` can be up to 128 characters and cannot contain `@`; if it is not valid, it is replaced with a UUID.
+If the module is not given an `id`, it generates a new UUID for every event. If your function is retried and records the same fact again, Atalvik would count it twice. Pass an `id` derived from the fact itself (the invoice or order identifier) and, if the fact already happened, its `ts`. Atalvik deduplicates by `id`. The service rejects events that are more than 72 hours old or dated in the future, so a very late retry with the original `ts` can be rejected (it shows up in `rejected`). The `id` can be up to 128 characters and cannot contain `@`; if it is not valid, it is replaced with a UUID.
 
 ## Registered events and properties
 
-Event and property names are registered in Atalvik's catalog. The server ignores what is not registered: an unregistered event is not stored and an unregistered property is removed. What came before the registration is not recovered. The server answers those events as rejected, and `flush()` counts them in `rejected`.
+Event and property names are registered in Atalvik's catalog. The server ignores what is not registered. An unregistered property is removed and the event is kept. An unregistered event is not stored, although its name is counted so it can be registered. What came before the registration is not recovered. The server answers unregistered events as rejected, and `flush()` counts them in `rejected`.
 
 `page_viewed` and `session_started` are automatic in the browser and reserved: `track` ignores them, in both packages.
 
@@ -264,7 +275,7 @@ Event and property names are registered in Atalvik's catalog. The server ignores
 - Event and property names: `^[a-z][a-z0-9_]{0,63}$`. An event with another name is ignored; a property with another name is removed.
 - Up to 20 properties per event; the rest are dropped.
 - Values: text of up to 200 characters (the excess is cut), a finite number, or a boolean. Other values are removed.
-- Text that looks like an email address or a JWT is removed.
+- Text that looks like an email address (also written with `%40`) or a JWT is removed. This is a safety net, not a guarantee: it does not recognize all personal data. Do not send personal data in properties, identifiers or account names.
 - Identifiers (`userId`, `accountId`, `id`): up to 128 characters, no `@`, not empty. A finite number is converted to text.
 - A request carries up to 50 events and 200 KB (UTF-8 bytes). Larger batches are split.
 
@@ -286,7 +297,7 @@ Each event has these fields:
 | `anonymousId` | While there is no `userId` | No | Random browser UUID. |
 | `idMode` | With `anonymousId` | No | `stored` if the identifier is stored in the browser, `memory` if it lasts one page load. |
 | `sessionId` | Yes | No | UUID of the current session. |
-| `path` | Yes | No | Route pattern, without query or hash. |
+| `path` | Yes, on every event | No | The `routePattern` pattern; without it, the real path without query or hash and with segments that look like identifiers replaced by `:id`. |
 | `props` | If you give them | If you give them | Properties that passed the limits. |
 | `appVersion` | If you set the option | If you set the option | Your application's version. |
 
@@ -294,19 +305,22 @@ Each request adds `v` (the format version, 1), `sentAt` (the send time) and the 
 
 ## What is never sent
 
-- Email addresses. Identifiers with `@` are discarded; so are properties and account names that look like an email address or a JWT, and a path segment with `@` is replaced with `:id`.
-- Query parameters and the URL hash: only the path is read.
+- Query parameters and the URL hash: only the path is read. The browser does not send the `Referer` header either (requests use `referrerPolicy: 'no-referrer'`), even if the page declares a more open policy.
 - Form contents, page text, page title or referrer: the module does not read them.
 - Cookies: browser requests are sent without credentials.
-- An IP address: the event has no field for it.
+- The secret key from the browser, and the key or event data in the console, not even with `debug: true`.
 
-The secret key is not used in the browser, and neither the key nor event data is written to the console, not even with `debug: true`.
+In addition, the module discards identifiers with `@`, a path segment with `@` (it is replaced with `:id`), and text values that look like an email address or a JWT, in properties, account names and `appVersion`. This is a safety net that does not recognize all personal data: do not send personal data.
+
+## What the server sees besides the event
+
+Every HTTP request shows the receiver the IP address of the sender and the browser's standard headers, such as `User-Agent` and `Origin`. They are not part of the event and the module cannot prevent them. What the service does with them is not defined by this code.
 
 ## Without a key
 
 Without a key of the right kind, the packages do nothing: `track` records nothing, `flush()` finishes immediately and no connection is opened. On the server `flush()` returns `{ accepted: 0, rejected: 0, failed: 0 }`. No error is thrown, so a missing environment variable does not break your application. With `debug: true` a warning is printed.
 
-A browser without `fetch` or without `crypto.randomUUID` does not send anything either.
+A browser without `fetch` or without `crypto.randomUUID` does not send anything either. `crypto.randomUUID` exists only in secure contexts, so a page served over plain HTTP, other than `localhost`, measures nothing.
 
 ## Ad blockers
 
