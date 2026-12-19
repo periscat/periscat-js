@@ -42,7 +42,7 @@ export interface ClientEnv {
 }
 export type Client = AtalvikWeb & { flushOnExit(): void }
 
-const NOOP: Client = {
+export const NOOP: Client = {
   identify() {},
   setAccount() {},
   track() {},
@@ -66,6 +66,9 @@ interface Entry {
   user: number
   acct: number
 }
+
+/** True for the inert client returned when the options leave the SDK disabled. */
+export const isDisabled = (client: Client): boolean => client === NOOP
 
 export function createClient(options: WebOptions, env: ClientEnv): Client {
   try {

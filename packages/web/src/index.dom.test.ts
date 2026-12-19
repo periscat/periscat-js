@@ -1,0 +1,162 @@
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const pristine = { push: history.pushState, replace: history.replaceState }
+let fetchMock: ReturnType<typeof vi.fn>
+let n = 0
+const host = () => `https://t${++n}.example.test`
+const load = async () => (await import('./index.ts')).createAtalvik
+const tick = () => new Promise((r) => setTimeout(r, 0))
+const events = () => fetchMock.mock.calls.flatMap((c) => JSON.parse(String(c[1]?.body)).events) as any[]
+const views = () => events().filter((e) => e.name === 'page_viewed')
+
+const added: [EventTarget, string, EventListener][] = []
+const track = (target: EventTarget) => {
+  const add = target.addEventListener.bind(target)
+  vi.spyOn(target, 'addEventListener').mockImplementation(((type: string, fn: EventListener) => {
+    added.push([target, type, fn])
+    add(type, fn)
+  }) as never)
+}
+
+beforeEach(() => {
+  track(window)
+  track(document)
+  fetchMock = vi.fn(async () => new Response('{}', { status: 200 }))
+  vi.stubGlobal('fetch', fetchMock)
+  history.replaceState(null, '', '/start')
+})
+afterEach(() => {
+  added.splice(0).forEach(([t, type, fn]) => t.removeEventListener(type, fn))
+  vi.restoreAllMocks()
+  history.pushState = pristine.push
+  history.replaceState = pristine.replace
+  vi.unstubAllGlobals()
+  vi.resetModules()
+  Object.defineProperty(navigator, 'doNotTrack', { value: null, configurable: true })
+})
+
+describe('createAtalvik in a browser', () => {
+  it('returns the same instance for the same key and host', async () => {
+    const create = await load()
+    const h = host()
+    expect(create({ key: 'atk_pub_a', host: h })).toBe(create({ key: 'atk_pub_a', host: h }))
+    expect(create({ key: 'atk_pub_a', host: h })).not.toBe(create({ key: 'atk_pub_a', host: host() }))
+  })
+
+  it('records one view for the first load and one per navigation, once per instance', async () => {
+    const create = await load()
+    const h = host()
+    const client = create({ key: 'atk_pub_a', host: h })
+    create({ key: 'atk_pub_a', host: h })
+    await tick()
+    history.pushState(null, '', '/one')
+    history.replaceState(null, '', '/two')
+    history.replaceState(null, '', '/two')
+    await tick()
+    history.pushState(null, '', '/three')
+    window.dispatchEvent(new PopStateEvent('popstate'))
+    await tick()
+    await client.flush()
+    expect(views().map((e) => e.path)).toEqual(['/start', '/two', '/three'])
+  })
+
+  it('reads the route after the router has updated it, not inside pushState', async () => {
+    const create = await load()
+    const client = create({ key: 'atk_pub_a', host: host() })
+    await tick()
+    history.pushState(null, '', '/before')
+    history.pushState(null, '', '/after')
+    await tick()
+    await client.flush()
+    expect(views().map((e) => e.path)).toEqual(['/start', '/after'])
+  })
+
+  it('keeps the original behaviour of history methods', async () => {
+    const original = vi.fn(function (this: unknown) {
+      return 'result'
+    })
+    history.pushState = original as never
+    const create = await load()
+    create({ key: 'atk_pub_a', host: host() })
+    expect(history.pushState).not.toBe(original)
+    expect((history.pushState as any)({ a: 1 }, '', '/x')).toBe('result')
+    expect(original).toHaveBeenCalledWith({ a: 1 }, '', '/x')
+    expect(original.mock.contexts[0]).toBe(history)
+    const boom = new Error('boom')
+    history.replaceState = (() => {
+      throw boom
+    }) as never
+    vi.resetModules()
+    ;(await load())({ key: 'atk_pub_b', host: host() })
+    expect(() => history.replaceState(null, '', '/y')).toThrow(boom)
+    await tick()
+  })
+
+  it('does not patch history nor add listeners when disabled, and a later valid call works', async () => {
+    const create = await load()
+    const add = vi.mocked(window.addEventListener)
+    const h = host()
+    create({ host: h })
+    create({ key: 'wrong', host: h })
+    create({ key: 'atk_sec_x', host: h })
+    expect(history.pushState).toBe(pristine.push)
+    expect(history.replaceState).toBe(pristine.replace)
+    expect(add).not.toHaveBeenCalled()
+    const client = create({ key: 'atk_pub_a', host: h })
+    expect(history.pushState).not.toBe(pristine.push)
+    await tick()
+    await client.flush()
+    expect(views()).toHaveLength(1)
+  })
+
+  it.each(['1', 'yes'])('is disabled on a public site with doNotTrack %s', async (value) => {
+    Object.defineProperty(navigator, 'doNotTrack', { value, configurable: true })
+    ;(await load())({ key: 'atk_pub_a', host: host() })
+    expect(history.pushState).toBe(pristine.push)
+  })
+
+  it('is disabled on a public site with Global Privacy Control', async () => {
+    Object.defineProperty(navigator, 'globalPrivacyControl', { value: true, configurable: true })
+    ;(await load())({ key: 'atk_pub_a', host: host() })
+    Reflect.deleteProperty(navigator, 'globalPrivacyControl')
+    expect(history.pushState).toBe(pristine.push)
+  })
+
+  it('does not patch history with autoPageViews false but still flushes on exit', async () => {
+    const client = (await load())({ key: 'atk_pub_a', host: host(), autoPageViews: false })
+    expect(history.pushState).toBe(pristine.push)
+    client.track('a_b')
+    window.dispatchEvent(new Event('pagehide'))
+    expect(events().map((e) => e.name)).toEqual(['session_started', 'a_b'])
+    expect(fetchMock.mock.calls[0]?.[1]?.keepalive).toBe(true)
+  })
+
+  it('records a view still waiting in its timer before flushing on pagehide', async () => {
+    ;(await load())({ key: 'atk_pub_a', host: host() })
+    window.dispatchEvent(new Event('pagehide'))
+    expect(views().map((e) => e.path)).toEqual(['/start'])
+    await tick()
+    expect(views()).toHaveLength(1)
+  })
+
+  it('flushes on visibilitychange to hidden only', async () => {
+    ;(await load())({ key: 'atk_pub_a', host: host() })
+    await tick()
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(fetchMock).not.toHaveBeenCalled()
+    vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+    document.dispatchEvent(new Event('visibilitychange'))
+    expect(views()).toHaveLength(1)
+  })
+
+  it('works when reading localStorage throws', async () => {
+    vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+      throw new DOMException('blocked', 'SecurityError')
+    })
+    const client = (await load())({ key: 'atk_pub_a', host: host() })
+    await tick()
+    await client.flush()
+    expect(views()).toHaveLength(1)
+  })
+})

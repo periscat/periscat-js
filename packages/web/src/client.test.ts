@@ -618,6 +618,7 @@ describe('flushOnExit', () => {
     const bytes = () => s.fetchMock.mock.calls.reduce((a, c) => a + new TextEncoder().encode(String(c[1]?.body)).length, 0)
     const first = bytes()
     expect(first).toBeGreaterThan(50_000)
+    const firstIds = new Set(s.sent().map((e) => e.id))
     s.fetchMock.mockClear()
     s.client.flushOnExit() // second call before the first settles
     expect(s.fetchMock).not.toHaveBeenCalled()
@@ -626,5 +627,8 @@ describe('flushOnExit', () => {
     s.client.flushOnExit()
     expect(s.fetchMock).toHaveBeenCalled()
     expect(bytes()).toBeLessThanOrEqual(60_000)
+    const later = s.sent().map((e) => e.id)
+    expect(later.length).toBeGreaterThan(0)
+    expect(later.filter((id) => firstIds.has(id))).toEqual([])
   })
 })
