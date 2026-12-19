@@ -12,7 +12,7 @@
       const params = new URLSearchParams(location.search)
       const options = { key: 'atk_pub_e2e', host: params.get('host') }
       window.atalvik = createAtalvik(options)
-      if (params.get('twice')) createAtalvik(options)
+      if (params.get('twice')) window.atalvik2 = createAtalvik(options)
       let n = 0
       document.getElementById('click').addEventListener('click', () => {
         document.getElementById('count').textContent = String(++n)

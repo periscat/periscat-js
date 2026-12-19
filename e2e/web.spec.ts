@@ -9,7 +9,8 @@ interface Received {
 const received = async (request: APIRequestContext) => (await (await request.get(`${API}/received`)).json()) as Received
 const eventsOf = (r: Received) => r.batches.flatMap((b) => JSON.parse(b.body).events as any[])
 const setMode = (request: APIRequestContext, mode: string) => request.post(`${API}/mode`, { data: { mode } })
-const flush = (page: Page) => page.evaluate(() => (window as any).atalvik.flush())
+const flush = (page: Page) =>
+  page.evaluate(() => Promise.all([(window as any).atalvik.flush(), (window as any).atalvik2?.flush()]))
 const open = async (page: Page, query = '') => {
   await page.goto(`/?host=${encodeURIComponent(API)}${query}`)
   await page.waitForFunction(() => (window as any).ready)
@@ -17,13 +18,22 @@ const open = async (page: Page, query = '') => {
 const names = (r: Received) => eventsOf(r).map((e) => e.name)
 const paths = (r: Received) => eventsOf(r).filter((e) => e.name === 'page_viewed').map((e) => e.path)
 
-test.beforeEach(async ({ request }) => {
+// a cookie for the receiver's host: a request that carried it would show up in the receiver
+test.beforeEach(async ({ request, context }) => {
   await request.post(`${API}/reset`)
+  await context.addCookies([{ name: 'sid', value: 'secret', url: API }])
 })
+
+const expectCleanRequests = (r: Received) => {
+  expect(r.batches.length).toBeGreaterThan(0)
+  expect(r.options).toBe(0)
+  expect(r.batches.every((b) => b.cookie === undefined)).toBe(true)
+}
 
 test('records the first load and every navigation', async ({ page, request }) => {
   await open(page)
   await page.evaluate(() => history.pushState(null, '', '/pushed'))
+  await page.waitForTimeout(50)
   await page.evaluate(() => history.replaceState(null, '', '/replaced'))
   await page.waitForTimeout(50)
   await page.goBack()
@@ -40,6 +50,7 @@ test('creating the client twice records one view per navigation', async ({ page,
   await page.waitForTimeout(50)
   await flush(page)
   expect(paths(await received(request))).toEqual(['/', '/once'])
+  expect(await page.evaluate(() => (window as any).atalvik2 === (window as any).atalvik)).toBe(true)
 })
 
 test('leaving before the 5 s timer delivers what is pending', async ({ page, request }) => {
@@ -47,6 +58,7 @@ test('leaving before the 5 s timer delivers what is pending', async ({ page, req
   await page.evaluate(() => (window as any).atalvik.track('before_exit'))
   await page.goto('about:blank')
   await expect.poll(async () => names(await received(request))).toEqual(['session_started', 'page_viewed', 'before_exit'])
+  expectCleanRequests(await received(request))
 })
 
 test('leaving with 150 KB pending delivers the oldest events up to 60 KB', async ({ page, request }) => {
@@ -71,6 +83,7 @@ test('leaving with 150 KB pending delivers the oldest events up to 60 KB', async
   expect(bulk.length).toBeGreaterThan(5)
   expect(bulk.length).toBeLessThan(40)
   expect(bulk.map((e) => e.props.i)).toEqual(bulk.map((_, i) => i))
+  expectCleanRequests(r)
   expect(errors).toEqual([])
 })
 
@@ -81,7 +94,7 @@ for (const mode of ['error', 'drop']) {
     await setMode(request, mode)
     await open(page)
     await page.evaluate(() => void (window as any).atalvik.flush())
-    await expect.poll(async () => (await received(request)).batches.length).toBeGreaterThan(0)
+    await expect.poll(async () => (await received(request)).batches.length).toBeGreaterThan(1) // a retry happened
     await page.click('#click')
     await page.click('#click')
     await expect(page.locator('#count')).toHaveText('2')
@@ -90,15 +103,12 @@ for (const mode of ['error', 'drop']) {
   })
 }
 
-test('sends no preflight request and no cookie', async ({ page, request, context }) => {
-  await context.addCookies([{ name: 'sid', value: 'secret', url: API }])
+test('sends no preflight request and no cookie', async ({ page, request }) => {
   const methods: string[] = []
   page.on('request', (req) => methods.push(req.method()))
   await open(page)
   await flush(page)
   const r = await received(request)
-  expect(r.batches.length).toBeGreaterThan(0)
-  expect(r.options).toBe(0)
+  expectCleanRequests(r)
   expect(methods).not.toContain('OPTIONS')
-  expect(r.batches.every((b) => b.cookie === undefined)).toBe(true)
 })

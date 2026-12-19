@@ -16,12 +16,23 @@ describe('without a browser', () => {
     await expect(client.flush()).resolves.toBeUndefined()
   })
 
-  it('returns an inert client when fetch or crypto.randomUUID are missing', async () => {
-    const win = { fetch: undefined, crypto: {}, document: {}, addEventListener: vi.fn(), history: {} }
+  it.each([
+    ['fetch', { fetch: undefined, crypto: { randomUUID: () => 'id' } }],
+    ['crypto.randomUUID', { fetch: () => {}, crypto: {} }],
+  ])('returns an inert client when %s is missing', async (_n, parts) => {
+    const win = {
+      ...parts,
+      navigator: {},
+      location: { pathname: '/' },
+      document: { addEventListener: vi.fn() },
+      history: { pushState: vi.fn(), replaceState: vi.fn() },
+      addEventListener: vi.fn(),
+    }
     vi.stubGlobal('window', win)
     const client = (await load())({ key: 'atk_pub_test' })
     client.track('a_b')
     await expect(client.flush()).resolves.toBeUndefined()
     expect(win.addEventListener).not.toHaveBeenCalled()
+    expect(win.document.addEventListener).not.toHaveBeenCalled()
   })
 })

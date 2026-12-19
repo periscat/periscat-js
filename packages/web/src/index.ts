@@ -1,4 +1,4 @@
-import { createClient, isDisabled, NOOP, type AtalvikWeb, type Client, type ClientEnv, type WebOptions } from './client.ts'
+import { createClient, isDisabled, NOOP, normalizeHost, type AtalvikWeb, type Client, type ClientEnv, type WebOptions } from './client.ts'
 
 export type { Props } from '@atalvik/core'
 export type { AtalvikWeb, WebOptions }
@@ -41,7 +41,7 @@ export function createAtalvik(options: WebOptions): AtalvikWeb {
     const w = typeof window === 'undefined' ? undefined : window
     const env = w && browserEnv(w)
     if (!w || !env) return NOOP
-    const id = `${options?.key}|${options?.host}`
+    const id = `${options?.key}|${normalizeHost(options?.host)}`
     const known = instances.get(id)
     if (known) return known
     const client = createClient(options, env)

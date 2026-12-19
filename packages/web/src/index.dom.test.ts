@@ -44,11 +44,23 @@ describe('createAtalvik in a browser', () => {
     expect(create({ key: 'atk_pub_a', host: h })).not.toBe(create({ key: 'atk_pub_a', host: host() }))
   })
 
+  it.each([
+    ['omitted', undefined],
+    ['the default', 'https://in.atalvik.com'],
+    ['the default with a trailing slash', 'https://in.atalvik.com//'],
+  ])('shares one instance when the host is %s', async (_n, h) => {
+    const create = await load()
+    const a = create({ key: 'atk_pub_a' })
+    const b = create({ key: 'atk_pub_a', ...(h && { host: h }) })
+    expect(b).toBe(a)
+    expect(create({ key: 'atk_pub_a', host: 'https://other.example.test' })).not.toBe(a)
+  })
+
   it('records one view for the first load and one per navigation, once per instance', async () => {
     const create = await load()
     const h = host()
     const client = create({ key: 'atk_pub_a', host: h })
-    create({ key: 'atk_pub_a', host: h })
+    const again = create({ key: 'atk_pub_a', host: h })
     await tick()
     history.pushState(null, '', '/one')
     history.replaceState(null, '', '/two')
@@ -57,7 +69,7 @@ describe('createAtalvik in a browser', () => {
     history.pushState(null, '', '/three')
     window.dispatchEvent(new PopStateEvent('popstate'))
     await tick()
-    await client.flush()
+    await Promise.all([client.flush(), again.flush()])
     expect(views().map((e) => e.path)).toEqual(['/start', '/two', '/three'])
   })
 
@@ -107,6 +119,19 @@ describe('createAtalvik in a browser', () => {
     expect(history.pushState).not.toBe(pristine.push)
     await tick()
     await client.flush()
+    expect(views()).toHaveLength(1)
+  })
+
+  it('does not cache a disabled client: the same key and host works once the signal is off', async () => {
+    const create = await load()
+    const h = host()
+    Object.defineProperty(navigator, 'doNotTrack', { value: '1', configurable: true })
+    const off = create({ key: 'atk_pub_a', host: h })
+    Object.defineProperty(navigator, 'doNotTrack', { value: '0', configurable: true })
+    const on = create({ key: 'atk_pub_a', host: h })
+    expect(on).not.toBe(off)
+    await tick()
+    await on.flush()
     expect(views()).toHaveLength(1)
   })
 

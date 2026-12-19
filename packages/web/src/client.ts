@@ -67,6 +67,10 @@ interface Entry {
   acct: number
 }
 
+/** The destination host: default applied, trailing slashes removed. */
+export const normalizeHost = (host: unknown): string =>
+  (typeof host === 'string' ? host : 'https://in.atalvik.com').replace(/\/+$/, '')
+
 /** True for the inert client returned when the options leave the SDK disabled. */
 export const isDisabled = (client: Client): boolean => client === NOOP
 
@@ -90,11 +94,10 @@ function build(o: WebOptions, env: ClientEnv): Client {
     warn('privacy signal detected, disabled')
     return NOOP
   }
-  const host = typeof o.host === 'string' ? o.host : 'https://in.atalvik.com'
   const appVersion = typeof o.appVersion === 'string' ? o.appVersion.slice(0, 64) : undefined
   const routePattern = o.routePattern
   const transport: Transport = {
-    url: host.replace(/\/+$/, '') + '/v1/events',
+    url: normalizeHost(o.host) + '/v1/events',
     key,
     mode: 'public',
     fetch: env.fetch,
