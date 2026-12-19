@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createIdentity, type IdentityDeps } from './identity.ts'
 
 const MIN = 60_000
@@ -26,7 +26,7 @@ function setup(over: Partial<IdentityDeps> = {}) {
   const storage = fakeStorage()
   const deps: IdentityDeps = {
     site: 'public',
-    consent: false,
+    consent: false as boolean | undefined,
     storage,
     uuid: () => `id-${++n}`,
     now: clock.t,
@@ -317,5 +317,156 @@ describe('createIdentity', () => {
       throw new Error('full')
     }
     expect(make().current()).toEqual({ anonymousId: 'kept', idMode: 'stored' })
+  })
+
+  describe('consent not known yet', () => {
+    const SPIED = ['getItem', 'setItem', 'removeItem'] as const
+    it('public with consent omitted neither reads, writes nor deletes', () => {
+      const { make, storage } = setup({ consent: undefined })
+      storage.setItem('atalvik_anon', 'old')
+      storage.setItem('atalvik_session', '{"id":"s","last":1000000}')
+      const spies = SPIED.map((k) => vi.spyOn(storage, k))
+      const id = make()
+      id.touchSession()
+      id.reset()
+      id.touchSession()
+      expect(id.current().idMode).toBe('memory')
+      expect(id.current().anonymousId).not.toBe('old')
+      for (const s of spies) expect(s).not.toHaveBeenCalled()
+      expect(storage.data.get('atalvik_anon')).toBe('old')
+    })
+
+    it('an explicit false still deletes the keys at creation', () => {
+      const { make, storage } = setup({ consent: false })
+      storage.setItem('atalvik_anon', 'old')
+      make()
+      expect(storage.data.size).toBe(0)
+    })
+
+    it('setConsent(false) deletes the keys even when consent was unknown', () => {
+      const { make, storage } = setup({ consent: undefined })
+      storage.setItem('atalvik_anon', 'old')
+      storage.setItem('atalvik_session', '{"id":"s","last":1000000}')
+      const id = make()
+      id.setConsent(false)
+      expect(storage.data.size).toBe(0)
+      expect(id.current().idMode).toBe('memory')
+    })
+
+    it('two loads that answer the banner later end up with one id and one session', () => {
+      const { make, storage } = setup({ consent: undefined })
+      const a = make()
+      a.touchSession()
+      const b = make()
+      b.touchSession()
+      expect(storage.data.size).toBe(0)
+      a.setConsent(true)
+      b.setConsent(true)
+      expect(b.current().anonymousId).toBe(a.current().anonymousId)
+      expect(b.touchSession().isNew).toBe(false)
+      expect(b.touchSession().sessionId).toBe(a.touchSession().sessionId)
+      expect(storage.getItem('atalvik_anon')).toBe(a.current().anonymousId)
+    })
+  })
+
+  it('a clock that steps back up to 60 s keeps the session; more starts a new one', () => {
+    const { make, clock } = setup({ consent: true })
+    const id = make()
+    const first = id.touchSession()
+    clock.set(clock.t() - 60_000)
+    expect(id.touchSession()).toEqual({ sessionId: first.sessionId, isNew: false })
+    clock.set(clock.t() - 61_000)
+    expect(id.touchSession().isNew).toBe(true)
+  })
+
+  describe('other tabs', () => {
+    const tabs = (over: Partial<IdentityDeps> = {}) => {
+      const s = setup({ consent: true, ...over })
+      return { ...s, a: s.make(), b: s.make() }
+    }
+
+    it('public: withdrawal in tab A is not undone by tab B', () => {
+      const { a, b, storage } = tabs()
+      b.touchSession()
+      const old = b.current().anonymousId
+      a.setConsent(false)
+      expect(b.sync()).toBe('withdrawn')
+      expect(b.current().idMode).toBe('memory')
+      expect(b.current().anonymousId).not.toBe(old)
+      b.touchSession()
+      expect(storage.data.size).toBe(0)
+      expect(b.sync()).toBe(undefined)
+    })
+
+    it('app: an id someone cleared is created again, with a new session', () => {
+      const { a, b, storage } = tabs({ site: 'app' })
+      const s = b.touchSession().sessionId
+      const old = b.current().anonymousId
+      storage.removeItem('atalvik_anon')
+      expect(a.sync()).toBe(undefined)
+      expect(b.sync()).toBe(undefined)
+      expect(b.current().anonymousId).not.toBe(old)
+      expect(storage.getItem('atalvik_anon')).toBe(b.current().anonymousId)
+      expect(b.touchSession().sessionId).not.toBe(s)
+    })
+
+    it('reset() in A: B adopts the new id and never writes its old session back', () => {
+      const { a, b, make, storage } = tabs({ site: 'app' })
+      const s1 = a.touchSession().sessionId
+      b.touchSession()
+      a.reset()
+      expect(storage.getItem('atalvik_anon')).toBe(a.current().anonymousId)
+      b.sync()
+      expect(b.current().anonymousId).toBe(a.current().anonymousId)
+      const sb = b.touchSession().sessionId
+      expect(sb).not.toBe(s1)
+      const reloaded = make()
+      reloaded.sync()
+      expect(reloaded.current().anonymousId).toBe(a.current().anonymousId)
+      expect(reloaded.touchSession().sessionId).not.toBe(s1)
+      expect(JSON.parse(storage.getItem('atalvik_session')!).id).not.toBe(s1)
+    })
+
+    it('a different id is adopted with the stored session', () => {
+      const { b, storage, clock } = tabs({ site: 'app' })
+      b.touchSession()
+      storage.setItem('atalvik_anon', 'other')
+      storage.setItem('atalvik_session', JSON.stringify({ id: 'theirs', last: clock.t() }))
+      b.sync()
+      expect(b.current().anonymousId).toBe('other')
+      expect(b.touchSession()).toEqual({ sessionId: 'theirs', isNew: false })
+    })
+
+    it('a storage that can be read but not written is not a withdrawal and does not renew the session', () => {
+      const s = setup({ consent: true })
+      const b = s.make()
+      s.storage.data.clear()
+      s.storage.setItem = () => {
+        throw new Error('full')
+      }
+      const c = s.make() // stored stays false: nothing could be written
+      const first = c.touchSession().sessionId
+      expect(c.sync()).toBe(undefined)
+      expect(c.touchSession().sessionId).toBe(first)
+      expect(c.touchSession().isNew).toBe(false)
+      expect(b.sync()).toBe('withdrawn') // b had stored its id: the clear counts for it
+    })
+
+    it('a getItem that throws is not a withdrawal', () => {
+      const { b, storage } = tabs()
+      const old = b.current().anonymousId
+      storage.getItem = () => {
+        throw new Error('blocked')
+      }
+      expect(b.sync()).toBe(undefined)
+      expect(b.current().anonymousId).toBe(old)
+    })
+
+    it('costs one extra read per check in the normal case', () => {
+      const { b, storage } = tabs()
+      const get = vi.spyOn(storage, 'getItem')
+      b.sync()
+      expect(get).toHaveBeenCalledTimes(1)
+    })
   })
 })

@@ -3,7 +3,7 @@ import { cleanId, type IdMode } from '@atalvik/core'
 export type Site = 'public' | 'app'
 export interface IdentityDeps {
   site: Site
-  consent: boolean
+  consent: boolean | undefined // undefined: not known yet
   storage?: Storage
   uuid: () => string
   now: () => number
@@ -11,6 +11,8 @@ export interface IdentityDeps {
 export interface Identity {
   current(): { anonymousId: string; idMode: IdMode }
   touchSession(): { sessionId: string; isNew: boolean }
+  /** Compares our stored id with storage before an event: 'withdrawn' when another tab withdrew consent. */
+  sync(): 'withdrawn' | undefined
   setConsent(granted: boolean): void
   reset(): void
 }
@@ -23,10 +25,12 @@ interface Session {
 const ANON = 'atalvik_anon'
 const SESSION = 'atalvik_session'
 const TIMEOUT = 30 * 60_000
+const SKEW = 60_000 // a clock may step back this much without ending the session
 
 export function createIdentity(deps: IdentityDeps): Identity {
   const { site, uuid, now, storage } = deps
-  let persist = site === 'app' || deps.consent
+  let persist = site === 'app' || deps.consent === true
+  let known = site === 'app' || deps.consent !== undefined
   let stored = false
   let anon = ''
   let session: Session | undefined
@@ -46,7 +50,7 @@ export function createIdentity(deps: IdentityDeps): Identity {
     return read(key) === value
   }
   const saveSession = () => (trusted = write(SESSION, JSON.stringify(session)))
-  const active = (s: Session, t: number) => s.last <= t && t - s.last < TIMEOUT
+  const active = (s: Session, t: number) => s.last - t <= SKEW && t - s.last < TIMEOUT
   const remove = (key: string) => {
     try {
       storage?.removeItem(key)
@@ -70,7 +74,7 @@ export function createIdentity(deps: IdentityDeps): Identity {
 
   anon = (persist && storedAnon()) || uuid()
   if (persist) saveAnon()
-  else clear()
+  else if (known) clear() // only an explicit "no" deletes; unknown leaves storage alone
 
   return {
     current: () => ({ anonymousId: anon, idMode: stored ? 'stored' : 'memory' }),
@@ -82,9 +86,35 @@ export function createIdentity(deps: IdentityDeps): Identity {
       if (persist) saveSession()
       return { sessionId: session.id, isNew }
     },
+    sync() {
+      if (!persist || !stored) return
+      let v: string | null
+      try {
+        v = storage!.getItem(ANON)
+      } catch {
+        return // unreadable is not the same as missing
+      }
+      if (v === anon) return
+      if (v !== null && cleanId(v)) {
+        anon = v // another tab reset or took over: follow it with its session, never write ours back
+        session = readSession()
+      } else if (v === null && site === 'public') {
+        persist = false
+        stored = false
+        clear()
+        anon = uuid()
+        session = undefined
+        return 'withdrawn'
+      } else {
+        anon = uuid()
+        session = undefined
+        remove(SESSION)
+        saveAnon()
+      }
+    },
     setConsent(granted) {
-      if (site === 'app' || granted === persist) return
-      persist = granted
+      if (site === 'app' || (granted ? persist : !persist && known)) return
+      persist = known = granted
       if (granted) {
         anon = storedAnon() ?? anon
         saveAnon()
@@ -94,17 +124,21 @@ export function createIdentity(deps: IdentityDeps): Identity {
         else if (session) saveSession()
       } else {
         clear()
+        if (stored) {
+          anon = uuid()
+          session = undefined
+        }
         stored = false
-        anon = uuid()
-        session = undefined
       }
     },
     reset() {
       anon = uuid()
       session = undefined
-      remove(SESSION)
       trusted = false
-      if (persist) saveAnon()
+      if (persist) {
+        remove(SESSION)
+        saveAnon()
+      }
     },
   }
 }
