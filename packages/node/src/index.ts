@@ -97,6 +97,7 @@ function build(options: NodeOptions): AtalvikNode {
   }
 
   let queue: AtalvikEvent[] = []
+  let overflowed = false // the overflow warning is printed once per fill
   const inProgress = new Set<Promise<unknown>>()
 
   const make = (ev: object): AtalvikEvent | undefined => {
@@ -149,20 +150,18 @@ function build(options: NodeOptions): AtalvikNode {
   }
 
   const deliver = async (events: AtalvikEvent[]): Promise<SendResult> => {
-    const total: SendResult = { accepted: 0, rejected: 0, failed: 0 }
-    try {
-      const batches = plan(events)
-      const results = await Promise.all(
-        batches.map((b) => sendBatch(transport, b, { retries: 1 }).catch((): SendResult => ({ accepted: 0, rejected: 0, failed: b.length }))),
-      )
-      for (const r of results) {
-        total.accepted += r.accepted
-        total.rejected += r.rejected
-        total.failed += r.failed
-      }
-    } catch {}
-    // whatever was not delivered or answered (including events that could not be batched) failed
-    total.failed += Math.max(0, events.length - total.accepted - total.rejected - total.failed)
+    const batches = plan(events)
+    const results = await Promise.all(
+      batches.map((b) => sendBatch(transport, b, { retries: 1 }).catch((): SendResult => ({ accepted: 0, rejected: 0, failed: b.length }))),
+    )
+    const batched = batches.reduce((n, b) => n + b.length, 0)
+    // events that could not be batched were dropped by the planner: they count as failed
+    const total: SendResult = { accepted: 0, rejected: 0, failed: events.length - batched }
+    for (const r of results) {
+      total.accepted += r.accepted
+      total.rejected += r.rejected
+      total.failed += r.failed
+    }
     if (total.failed) warn(`${total.failed} event(s) could not be delivered and were dropped`)
     return total
   }
@@ -174,7 +173,11 @@ function build(options: NodeOptions): AtalvikNode {
         const e = make(event)
         if (!e) return warn('event ignored: invalid or reserved name')
         queue.push(e)
-        if (queue.length > QUEUE_MAX) queue.splice(0, queue.length - QUEUE_MAX)
+        if (queue.length > QUEUE_MAX) {
+          queue.splice(0, queue.length - QUEUE_MAX)
+          if (!overflowed) warn(`queue full, the oldest events are dropped (limit ${QUEUE_MAX})`)
+          overflowed = true
+        }
       } catch {
         warn('internal error')
       }
@@ -184,6 +187,7 @@ function build(options: NodeOptions): AtalvikNode {
         const earlier = [...inProgress]
         const events = queue
         queue = []
+        overflowed = false
         const own = deliver(events)
         inProgress.add(own)
         try {

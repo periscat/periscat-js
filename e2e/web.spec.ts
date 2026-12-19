@@ -72,6 +72,7 @@ test('leaving with 150 KB pending delivers the oldest events up to 60 KB', async
     for (let i = 0; i < 40; i++) (window as any).atalvik.track('bulk_event', { ...props, i })
   })
   await expect.poll(async () => (await received(request)).batches.length).toBeGreaterThan(0)
+  expect((await received(request)).options).toBe(0)
   await request.post(`${API}/reset`)
   await setMode(request, 'hang')
   await page.goto('about:blank')

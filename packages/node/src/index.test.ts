@@ -13,6 +13,7 @@ interface Hit {
   url: string
   headers: IncomingMessage['headers']
   body: any
+  bytes: number
   at: number
 }
 type Handler = (hit: Hit, res: ServerResponse, n: number) => void
@@ -36,10 +37,11 @@ const accept: Handler = (hit, res) => {
 async function serve(handler: Handler = accept) {
   const hits: Hit[] = []
   const server = createServer((req, res) => {
-    let raw = ''
-    req.on('data', (c) => (raw += c))
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
     req.on('end', () => {
-      const hit: Hit = { url: req.url ?? '', headers: req.headers, body: JSON.parse(raw), at: Date.now() }
+      const raw = Buffer.concat(chunks)
+      const hit: Hit = { url: req.url ?? '', headers: req.headers, body: JSON.parse(raw.toString('utf8')), bytes: raw.length, at: Date.now() }
       hits.push(hit)
       handler(hit, res, hits.length)
     })
@@ -327,6 +329,20 @@ describe('batching', () => {
   })
 })
 
+describe('batch size', () => {
+  it('splits 50 events of 20 multibyte properties so every body stays within 200,000 bytes', async () => {
+    const s = await serve()
+    const node = make(s.host)
+    const props = Object.fromEntries(Array.from({ length: 20 }, (_, i) => [`p${i}`, '日'.repeat(200)]))
+    for (let i = 0; i < 50; i++) node.track({ name: 'a_b', id: `e${i}`, props })
+    expect(await node.flush()).toEqual({ accepted: 50, rejected: 0, failed: 0 })
+    expect(s.hits.length).toBeGreaterThan(1)
+    for (const h of s.hits) expect(h.bytes).toBeLessThanOrEqual(200_000)
+    expect(s.events().map((e) => e.id).sort()).toEqual(Array.from({ length: 50 }, (_, i) => `e${i}`).sort())
+    expect(s.events()[0].props.p0).toBe('日'.repeat(200))
+  })
+})
+
 describe('concurrent flushes', () => {
   it('never send an event twice and each waits for the ones in progress', async () => {
     let release!: () => void
@@ -508,24 +524,58 @@ describe('debug', () => {
   })
 })
 
+describe('queue overflow warning', () => {
+  const fill = (node: AtalvikNode, n: number) => {
+    for (let i = 0; i < n; i++) node.track({ name: 'a_b', id: `secret-${i}`, userId: 'secret-user', props: { v: 'secret-prop' } })
+  }
+
+  it('warns once per fill with debug and says nothing about the events', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = await serve()
+    const node = make(s.host, { debug: true })
+    fill(node, 1000)
+    expect(warn).not.toHaveBeenCalled()
+    fill(node, 1005)
+    expect(warn).toHaveBeenCalledTimes(1)
+    const text = JSON.stringify(warn.mock.calls)
+    for (const leak of ['secret', KEY, s.host]) expect(text).not.toContain(leak)
+    await node.flush()
+    fill(node, 1001)
+    expect(warn).toHaveBeenCalledTimes(2)
+  })
+
+  it('is silent without debug', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const s = await serve()
+    fill(make(s.host), 1100)
+    expect(warn).not.toHaveBeenCalled()
+  })
+})
+
 describe('process lifetime', () => {
   const src = new URL('./index.ts', import.meta.url).href
   const run = (code: string) =>
-    new Promise<{ code: number | null; out: string }>((resolve) => {
+    new Promise<{ code: number | null; out: string; err: string }>((resolve) => {
       const child = spawn(process.execPath, ['--input-type=module', '-e', code], {
-        stdio: ['ignore', 'pipe', 'ignore'],
+        stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 8000,
       })
       let out = ''
+      let err = ''
       child.stdout.on('data', (c) => (out += c))
-      child.on('close', (c) => resolve({ code: c, out }))
+      child.stderr.on('data', (c) => (err += c))
+      child.on('close', (c) => resolve({ code: c, out, err }))
     })
+  // the child runs the TypeScript source, which needs Node 22.18 or newer (see engines in the root package.json)
+  const expectRun = (r: { code: number | null; out: string; err: string }, out: string) => {
+    expect({ code: r.code, out: r.out }, `child stderr: ${r.err || '(empty)'}`).toEqual({ code: 0, out })
+  }
 
   it('exits by itself when flush is never called', async () => {
     const r = await run(`import { createAtalvik } from ${JSON.stringify(src)}
 const n = createAtalvik({ key: 'atk_sec_test', host: 'http://127.0.0.1:1' })
 n.track({ name: 'a_b' }); console.log('tracked')`)
-    expect(r).toEqual({ code: 0, out: 'tracked\n' })
+    expectRun(r, 'tracked\n')
   }, 12_000)
 
   it('exits by itself after a flush that retried against a failing server', async () => {
@@ -533,7 +583,7 @@ n.track({ name: 'a_b' }); console.log('tracked')`)
     const r = await run(`import { createAtalvik } from ${JSON.stringify(src)}
 const n = createAtalvik({ key: 'atk_sec_test', host: ${JSON.stringify(s.host)} })
 n.track({ name: 'a_b' }); console.log(JSON.stringify(await n.flush()))`)
-    expect(r).toEqual({ code: 0, out: '{"accepted":0,"rejected":0,"failed":1}\n' })
+    expectRun(r, '{"accepted":0,"rejected":0,"failed":1}\n')
   }, 12_000)
 
   it('exits by itself after a flush against a server that never answers', async () => {
@@ -541,6 +591,6 @@ n.track({ name: 'a_b' }); console.log(JSON.stringify(await n.flush()))`)
     const r = await run(`import { createAtalvik } from ${JSON.stringify(src)}
 const n = createAtalvik({ key: 'atk_sec_test', host: ${JSON.stringify(s.host)}, timeoutMs: 300 })
 n.track({ name: 'a_b' }); console.log(JSON.stringify(await n.flush()))`)
-    expect(r).toEqual({ code: 0, out: '{"accepted":0,"rejected":0,"failed":1}\n' })
+    expectRun(r, '{"accepted":0,"rejected":0,"failed":1}\n')
   }, 12_000)
 })
