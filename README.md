@@ -58,7 +58,7 @@ Opciones:
 | --- | --- | --- |
 | `key` | | Llave pública. |
 | `site` | `'public'` | `'public'` o `'app'`. Ver la sección siguiente. |
-| `consent` | `false` | Si la persona ya aceptó que se guarde un identificador en su navegador. Solo importa con `site: 'public'`. |
+| `consent` | sin definir | Si la persona aceptó (`true`), rechazó (`false`) o todavía no se sabe (sin definir) que se guarde un identificador en su navegador. Solo importa con `site: 'public'`. Ver más abajo. |
 | `appVersion` | | Versión de tu aplicación, hasta 64 caracteres; pasa por el mismo filtro de texto que las propiedades. Se agrega a cada evento. |
 | `host` | `https://in.atalvik.com` | Destino de los eventos. |
 | `autoPageViews` | `true` | Con `false` no se registran vistas automáticas; llama a `atalvik.page()` tú mismo. |
@@ -72,7 +72,7 @@ Opciones:
 | | `'public'` | `'app'` |
 | --- | --- | --- |
 | Para | Sitios abiertos: la gente que llega es anónima. | Sistemas con inicio de sesión. |
-| Sin consentimiento | El identificador anónimo vive solo en memoria y dura una carga de página. No se escribe nada en el navegador. | Siempre se guarda. |
+| Sin consentimiento (`consent` sin definir o `false`) | El identificador anónimo vive solo en memoria y dura una carga de página. No se escribe nada en el navegador. | Siempre se guarda. |
 | Con consentimiento | El identificador anónimo y la sesión se guardan en `localStorage` (`atalvik_anon` y `atalvik_session`). | Igual. |
 | Señales "No rastrear" y Control Global de Privacidad | Si el navegador las envía al crear el cliente, el módulo no hace nada. | No se aplican. |
 | `identify()` | Solo afecta a los eventos posteriores. | También asigna el usuario a los eventos que seguían en espera. |
@@ -96,6 +96,22 @@ export const accept = () => atalvik.setConsent(true)
 export const decline = () => atalvik.setConsent(false)
 ```
 
+Si omites `consent`, significa "todavía no se sabe": el módulo trabaja en memoria y no lee, usa, escribe ni borra nada en `localStorage`, ni siquiera lo que haya guardado una visita anterior. Solo un `consent: false` explícito o un `setConsent(false)` borran las claves `atalvik_anon` y `atalvik_session` (con `setConsent(false)` también cuando no se sabía). `setConsent(true)` empieza a usar el almacenamiento y, si ya hay un identificador guardado, lo adopta junto con su sesión si sigue activa.
+
+### Banner de consentimiento asíncrono
+
+<!-- example: examples/web-consent.ts#consent-async -->
+```ts
+const later = createAtalvik({ key: 'atk_pub_your_key', site: 'public' }) // consent omitted: not known yet
+
+// the banner answers some time later (or the visitor never answers)
+void bannerAnswer().then((accepted) => later.setConsent(accepted))
+```
+
+Mientras el banner no responde, los eventos salen con identificador en memoria (`idMode: 'memory'`). Si dos pestañas o cargas distintas aceptan después, las dos terminan con el mismo identificador y la misma sesión. Los eventos que ya estaban en la cola antes de la respuesta conservan el identificador en memoria con el que se crearon.
+
+### Retirar el consentimiento
+
 Cuando había consentimiento vigente (`consent: true` o un `setConsent(true)` anterior), `setConsent(false)`:
 
 - borra el identificador y la sesión guardados y genera un identificador nuevo en memoria;
@@ -103,20 +119,46 @@ Cuando había consentimiento vigente (`consent: true` o un `setConsent(true)` an
 - detiene los reintentos de los envíos en curso y no inicia los lotes que faltaban de ese envío;
 - hace que el cierre de la página no reenvíe nada de lo anterior.
 
-Una petición que ya salió hacia la red no se puede recuperar. Los eventos que registres después se envían normalmente, con el identificador en memoria. Sin consentimiento vigente, `setConsent(false)` no descarta nada, y con `site: 'app'` no cambia nada.
+Una petición que ya salió hacia la red no se puede recuperar. Los eventos que registres después se envían normalmente, con el identificador en memoria. Sin consentimiento vigente, `setConsent(false)` no descarta nada (pero borra las claves), y con `site: 'app'` no cambia nada.
+
+Después de retirar el consentimiento, los eventos posteriores a `identify()` siguen llevando `userId` hasta que llames a `reset()`: el retiro borra el almacenamiento, no el usuario que tu aplicación declaró.
+
+### Varias pestañas
+
+Antes de cada evento, si este cliente guardó con éxito su identificador anónimo, lo compara con el almacenamiento (una lectura de `localStorage` más por evento, además de la que ya hace para la sesión):
+
+- Si falta en un sitio público, otra pestaña retiró el consentimiento: esta pestaña hace lo mismo que con `setConsent(false)` (memoria, identificador y sesión nuevos, cola descartada, reintentos cancelados) y no vuelve a escribir sus valores anteriores.
+- Si falta en `site: 'app'`, alguien lo borró: se crea y se guarda un identificador y una sesión nuevos.
+- Si es distinto (otra pestaña llamó a `reset()`), se adopta junto con la sesión guardada y nunca se reescribe la sesión anterior. Así, tras un `reset()` en la pestaña A, la persona 2 que inicia sesión no recibe el `sessionId` de la persona 1.
+
+Un almacenamiento que se puede leer pero no escribir, o que lanza errores, no se toma por un retiro ni crea una sesión nueva por evento. La otra pestaña conserva su `userId` en memoria hasta que tu aplicación llame a `reset()` o `identify()` en ella: el módulo no puede saber desde el almacenamiento quién inició sesión.
 
 ### Identificar usuarios y cuentas
 
-<!-- example: examples/web.ts#identify -->
+<!-- example: examples/web-identify.ts#identify -->
 ```ts
+const atalvik = createAtalvik({ key: 'atk_pub_your_key', site: 'app' })
+
 // after sign-in: your internal ids, never an email address
-atalvik.identify(user.id)
+atalvik.identify(user.id) // before setAccount: a different user also clears the previous account
 atalvik.setAccount(account.id, account.name)
 ```
 
-Usa el identificador interno de tu sistema, nunca un correo ni otro dato personal. Un identificador que contenga `@`, esté vacío o pase de 128 caracteres se ignora; el módulo no reconoce un correo escrito de otra forma. Cuando hay `userId`, los eventos ya no llevan identificador anónimo.
+Usa el identificador interno de tu sistema, nunca un correo ni otro dato personal. Un identificador que contenga `@` o `%40`, esté vacío o pase de 128 caracteres se ignora (con `debug: true` se avisa, sin mostrar el valor); el módulo no reconoce un correo escrito de otra forma. Un `identify()` con un identificador inválido olvida al usuario anterior igual que `reset()`, para que los eventos posteriores nunca salgan a nombre de la persona equivocada, y un `setAccount()` con un identificador inválido olvida la cuenta. Cuando hay `userId`, los eventos ya no llevan identificador anónimo.
 
-`accountName` se envía con el primer evento posterior a `setAccount`, no con todos.
+Cambiar de usuario sin llamar a `reset()` también borra la cuenta: llama a `identify()` antes de `setAccount()`. Si la persona 1 nunca cierra sesión y la persona 2 inicia sesión en el mismo navegador en menos de 30 minutos, comparten sesión: llama a `reset()` al cerrar sesión.
+
+`accountName` se envía con el primer evento que recibe el `accountId` después de `setAccount` (en `site: 'app'`, puede ser un evento que ya estaba en espera), no con todos. Si un retiro de consentimiento descarta ese evento, el nombre queda pendiente otra vez.
+
+**En un sitio público**, `identify()` solo afecta a los eventos posteriores. La primera vista se registra un instante después de crear el cliente, así que para que cuente a nombre del usuario, `identify()` debe ejecutarse de forma síncrona justo después de `createAtalvik`:
+
+<!-- example: examples/web-identify.ts#public-identify -->
+```ts
+const visits = createAtalvik({ key: 'atk_pub_your_key', site: 'public', consent: bannerAccepted() })
+visits.identify(user.id) // in the same tick: the first view is recorded a moment later
+```
+
+Si a la persona se la conoce más tarde, esa vista cuenta como de un visitante anónimo. Por eso los ejemplos de identificación usan `site: 'app'`.
 
 ### Cerrar sesión
 
@@ -129,11 +171,17 @@ export function onSignOut() {
 
 Llama a `reset()` al cerrar sesión. Olvida el usuario y la cuenta, termina la sesión y genera un identificador anónimo nuevo. Sin esto, los eventos posteriores siguen llevando el usuario y la cuenta anteriores, y, si el identificador anónimo se guarda en el navegador, sigue siendo el mismo para la siguiente persona que lo use. Los eventos que ya estaban en espera se envían con los datos que tenían.
 
+No esperes el `flush()` del navegador antes de una redirección de cierre de sesión: con el servicio caído puede tardar más de un minuto (hasta 4 intentos de 10 segundos y esperas de 1, 4 y 16 segundos). Llama a `reset()` y redirige; lo pendiente se intenta enviar al salir de la página.
+
 ### Patrón de ruta
 
-Todos los eventos del navegador, las vistas y los de `track`, llevan la ruta en `path`, sin parámetros de consulta ni ancla. Con `routePattern` envías el patrón de tu router (`/users/:id`); si no lo das, o si la función devuelve `undefined` o lanza un error, se usa la ruta real. En los dos casos el módulo quita la consulta y el ancla, y reemplaza por `:id` los segmentos formados solo por dígitos, los de más de 24 caracteres y los que contengan `@`. Un parámetro opcional como `:lang?` se conserva como `:lang`.
+Todos los eventos del navegador, las vistas y los de `track`, llevan la ruta en `path`, sin parámetros de consulta ni ancla. Con `routePattern` (o con `atalvik.page('/users/:id')`) envías el patrón de tu router (`/users/:id`); si no lo das, o si la función devuelve `undefined` o lanza un error, se usa la ruta real. En los dos casos el módulo quita la consulta y el ancla, y reemplaza por `:id` los segmentos formados solo por dígitos, los UUID y los que contengan `@` o `%40`. En la ruta real también se reemplazan los segmentos de más de 24 caracteres; en un patrón que tú das se conservan, salvo que el segmento tenga más de 24 caracteres y algún dígito. Un parámetro opcional como `:lang?` se conserva como `:lang`.
 
-El módulo llama a `routePattern` poco después de cada cambio de URL, así que los ejemplos comparan `window.location.pathname` contra las rutas de la aplicación, sin depender del estado interno del router.
+Una vista no se repite si la ruta real y el patrón son los mismos que los de la vista anterior; si cambia cualquiera de los dos, es otra vista (`page('/a')` y luego `page('/b')` en la misma URL son dos). Una página que el navegador restaura desde su caché de retroceso (`pageshow` con `persisted`) cuenta como vista aunque la ruta no haya cambiado. Con `autoPageViews: false` no se cuenta ninguna vista automática.
+
+Si llamas otra vez a `createAtalvik` con la misma llave y `host` pero con otras opciones (`site`, `consent`, `appVersion`, `autoPageViews` o `routePattern`), se devuelve el primer cliente y las opciones nuevas se ignoran; con `debug: true` se avisa.
+
+El módulo llama a `routePattern` poco después de cada cambio de URL, así que los ejemplos comparan `window.location.pathname` contra las rutas de la aplicación, sin depender del estado interno del router. Los ejemplos de routers usan `site: 'app'`, que es lo habitual en una aplicación con inicio de sesión; en un sitio público, déjalo en `'public'`.
 
 **React Router 5**
 
@@ -147,6 +195,7 @@ const patterns = ['/users/:id/edit', '/users/:id', '/']
 
 createAtalvik({
   key: 'atk_pub_your_key',
+  site: 'app',
   routePattern: () =>
     patterns.find((path) => matchPath(window.location.pathname, { path, exact: true })),
 })
@@ -184,6 +233,7 @@ function patternOf(pathname: string): string | undefined {
 
 createAtalvik({
   key: 'atk_pub_your_key',
+  site: 'app',
   routePattern: () => patternOf(window.location.pathname),
 })
 ```
@@ -198,6 +248,7 @@ import { router } from './router' // the result of your createRouter(...)
 
 createAtalvik({
   key: 'atk_pub_your_key',
+  site: 'app',
   routePattern: () => {
     const leaf = router.matchRoutes(window.location.pathname).at(-1)
     return leaf && leaf.routeId !== rootRouteId ? leaf.fullPath : undefined
@@ -208,6 +259,34 @@ createAtalvik({
 TanStack Router escribe los parámetros como `$userId`, así que los patrones llegan como `/users/$userId`.
 
 Si la aplicación se sirve bajo un prefijo, `window.location.pathname` lo incluye: en React Router 5 y en TanStack Router quítaselo antes de comparar (con `basepath`, `router.matchRoutes` espera la ruta sin él), y en React Router 7 pásalo como tercer argumento, `matchRoutes(routes, pathname, basename)`.
+
+**Router con ancla (hash)**
+
+<!-- example: examples/hash-router.ts -->
+```ts
+import { createAtalvik } from '@atalvik/web'
+
+// the route of each screen of your app, as it appears after the "#"
+const patterns = ['/ventas/:id', '/ventas', '/']
+const matches = (pattern: string, route: string) =>
+  new RegExp('^' + pattern.replace(/:\w+/g, '[^/]+') + '$').test(route)
+
+createAtalvik({
+  key: 'atk_pub_your_key',
+  site: 'app',
+  // with a hash router the pathname never changes, so the route comes from the hash
+  routePattern: () => {
+    const route = window.location.hash.slice(1).split('?')[0] ?? ''
+    return patterns.find((pattern) => matches(pattern, route))
+  },
+})
+```
+
+Con un router de ancla (`/#/ventas/1`) el módulo nunca lee el ancla: la ruta real es siempre la misma, así que hace falta `routePattern` (o `page()` con el patrón) para distinguir las pantallas. Los cambios de ancla disparan las vistas automáticas (probado en Chromium); cada pantalla con un patrón distinto cuenta como vista. Dos visitas seguidas al mismo patrón (`#/ventas/1` y luego `#/ventas/2`) cuentan como una sola, porque el módulo solo compara la ruta real y el patrón.
+
+### Política de seguridad de contenido (CSP)
+
+Si tu página define `Content-Security-Policy`, permite el destino de los eventos en `connect-src`, por ejemplo `connect-src 'self' https://in.atalvik.com` (o tu `host`). Si no, el navegador bloquea los envíos.
 
 ## Servidor
 
@@ -244,9 +323,11 @@ Crea el cliente fuera del manejador para reutilizarlo entre invocaciones. `track
 | `rejected` | Eventos que el servidor contestó que no aceptaba, por ejemplo uno que no está en el catálogo. |
 | `failed` | Eventos que no se pudieron entregar y se descartaron: error de red, tiempo agotado, respuesta de error o un evento que no se pudo medir para armar el lote. |
 
-Los eventos fallidos no se vuelven a intentar en el siguiente `flush()`. Cada intento espera hasta `timeoutMs` (3000 ms por omisión). Ante un error de red, un tiempo agotado o una respuesta 5xx o 408 se reintenta una vez tras 200 ms. Si hay más de un lote (hasta 50 eventos o 200 KB cada uno), se envían en paralelo. La cola guarda hasta 1000 eventos; al llenarse se descartan los más antiguos, y con `debug: true` se avisa una vez por cada llenado.
+Los eventos fallidos no se vuelven a intentar en el siguiente `flush()`. `timeoutMs` (2000 ms por omisión) es el tiempo total de un `flush()`: incluye el primer intento, la espera de 200 ms y el reintento. Ante un error de red, una respuesta 5xx o una 408 se reintenta una vez tras 200 ms, solo si queda tiempo dentro de ese total. Si hay más de un lote (hasta 50 eventos o 200 KB cada uno), se envían en paralelo y comparten ese tiempo. Después de un `flush()` con eventos fallidos, durante los siguientes 30 segundos cada `flush()` hace un solo intento de a lo sumo 500 ms, sin reintento; un `flush()` en que todo se entrega termina ese estado. La cola guarda hasta 1000 eventos; al llenarse se descartan los más antiguos, y con `debug: true` se avisa una vez por cada llenado.
 
-Opciones: `key`, `host`, `appVersion` y `debug` significan lo mismo que en el navegador. `timeoutMs` solo existe en el servidor; el navegador espera hasta 10 segundos por intento y no se puede cambiar. Con `actor: 'system'` marcas los eventos que no hizo una persona directamente (tareas programadas, webhooks); por omisión es `'user'`.
+**Peor caso con el servicio caído:** el primer `flush()` tarda hasta `timeoutMs` (2 segundos por omisión) y los siguientes, hasta 500 ms durante 30 segundos. Mantén `timeoutMs` y el tiempo que tu función dedica a `flush()` por debajo del tiempo límite de la función Lambda, con margen para lo que haga después del `flush()`.
+
+Opciones: `key`, `host`, `appVersion` y `debug` significan lo mismo que en el navegador. `timeoutMs` solo existe en el servidor; el navegador espera hasta 10 segundos por intento y no se puede cambiar. Con `debug: true`, un `userId`, `accountId` o `id` inválido imprime un aviso sin mostrar el valor. Con `actor: 'system'` marcas los eventos que no hizo una persona directamente (tareas programadas, webhooks); por omisión es `'user'`.
 
 ### Reintentos sin duplicar
 
@@ -262,7 +343,7 @@ atalvik.track({
 })
 ```
 
-Si el módulo no recibe `id`, genera un UUID nuevo para cada evento. Si tu función se reintenta y vuelve a registrar el mismo hecho, Atalvik lo contaría dos veces. Pasa un `id` que salga del hecho mismo (el identificador de la factura, del pedido) y, si el hecho ya ocurrió, su `ts`. Atalvik deduplica por `id`. El servicio rechaza los eventos con más de 72 horas de antigüedad o con fecha futura, así que un reintento muy tardío con el `ts` original puede ser rechazado (aparece en `rejected`). El `id` admite hasta 128 caracteres y no puede contener `@`; si no es válido, se reemplaza por un UUID.
+Si el módulo no recibe `id`, genera un UUID nuevo para cada evento. Si tu función se reintenta y vuelve a registrar el mismo hecho, Atalvik lo contaría dos veces. Pasa un `id` que salga del hecho mismo (el identificador de la factura, del pedido) y, si el hecho ya ocurrió, su `ts`. Atalvik deduplica por `id`. El servicio rechaza los eventos con más de 72 horas de antigüedad o con fecha futura, así que un reintento muy tardío con el `ts` original puede ser rechazado (aparece en `rejected`). El `id` admite hasta 128 caracteres y no puede contener `@` ni `%40`; si no es válido, se reemplaza por un UUID.
 
 ## Eventos y propiedades registrados
 
@@ -276,7 +357,7 @@ Los nombres de eventos y de propiedades se registran en el catálogo de Atalvik.
 - Hasta 20 propiedades por evento; las demás se descartan.
 - Valores: texto de hasta 200 caracteres (lo que sobra se corta), número finito o booleano. Otros valores se eliminan.
 - Un texto que parezca un correo (también escrito con `%40`) o un JWT se elimina. Es una red de seguridad, no una garantía: no reconoce todos los datos personales. No envíes datos personales en propiedades, identificadores ni nombres de cuenta.
-- Identificadores (`userId`, `accountId`, `id`): hasta 128 caracteres, sin `@`, no vacíos. Un número finito se convierte en texto.
+- Identificadores (`userId`, `accountId`, `id`): hasta 128 caracteres, sin `@` ni `%40`, no vacíos. Un número finito se convierte en texto.
 - Una petición lleva hasta 50 eventos y 200 KB (bytes UTF-8). Los lotes más grandes se dividen.
 
 Lo que no cumple un límite se corrige o se descarta sin lanzar errores.
@@ -293,15 +374,15 @@ Cada evento tiene estos campos:
 | `actor` | Sí (`user`) | Sí | `user` o `system`. |
 | `userId` | Después de `identify()` | Si lo das | Tu identificador interno del usuario. |
 | `accountId` | Después de `setAccount()` | Si lo das | Tu identificador interno de la cuenta. |
-| `accountName` | Con el primer evento tras `setAccount()` | Si das `accountId` | Nombre de la cuenta. |
+| `accountName` | Con el primer evento que recibe el `accountId` tras `setAccount()` | Si das `accountId` | Nombre de la cuenta. |
 | `anonymousId` | Mientras no haya `userId` | No | UUID aleatorio del navegador. |
 | `idMode` | Con `anonymousId` | No | `stored` si el identificador se guarda en el navegador, `memory` si dura una carga de página. |
 | `sessionId` | Sí | No | UUID de la sesión actual. |
-| `path` | Sí, en todos | No | El patrón de `routePattern`; sin él, la ruta real sin consulta ni ancla y con los segmentos que parecen identificadores reemplazados por `:id`. |
+| `path` | Sí, en todos | No | El patrón de `routePattern` o de `page()` (sin consulta ni ancla, con dígitos, UUID, `@` y segmentos largos con dígitos reemplazados por `:id`); sin él, la ruta real sin consulta ni ancla y con los segmentos que parecen identificadores reemplazados por `:id`. |
 | `props` | Si las das | Si las das | Propiedades que pasaron los límites. |
 | `appVersion` | Si das la opción | Si das la opción | Versión de tu aplicación. |
 
-Cada petición agrega `v` (versión del formato, 1), `sentAt` (la hora de envío) y la llave: en el cuerpo si es del navegador, en el encabezado `Authorization` si es del servidor.
+Cada petición agrega `v` (versión del formato, 1), `sentAt` (la hora de envío), `sdk` (`{ name, version }`: el paquete que envía, `@atalvik/web` o `@atalvik/node`, y su versión) y la llave: en el cuerpo si es del navegador, en el encabezado `Authorization` si es del servidor.
 
 ## Qué nunca se envía
 

@@ -21,6 +21,10 @@ export const atalvik = createAtalvik({ key: 'atk_pub_your_key', site: 'public' }
 atalvik.track('quote_requested', { plan: 'pro', seats: 5 })
 ```
 
+Si tu página usa Content-Security-Policy, permite `connect-src https://in.atalvik.com`. Con una sesión iniciada, usa `site: 'app'` e `identify()` (ver la documentación completa).
+
 Documentación completa, privacidad y límites: [README en español](https://github.com/atalvik/atalvik-js#readme).
+
+If your page uses a Content-Security-Policy, allow `connect-src https://in.atalvik.com`. For signed-in people use `site: 'app'` and `identify()` (see the full documentation).
 
 Full documentation, privacy and limits: [README in English](https://github.com/atalvik/atalvik-js/blob/main/README.en.md).

@@ -31,7 +31,7 @@ So neither `@atalvik/web` nor `@atalvik/node` can have a trusted publisher befor
 
 Not confirmed by npm's documentation: whether npm offers any way to reserve a package name or create a trusted publisher before the first publish (for example through the website). If that exists, it replaces step 2; check the npm documentation or ask npm support before relying on it. The `@atalvik` scope itself has to exist and be owned by the maintainers; creating it is outside this repository.
 
-If the first version is published by hand, tag only later versions, or tag the same version: `release.yml` skips a package whose exact version is already on npm.
+Tag only versions that are not on npm yet: `release.yml` skips a package whose exact version is already there, so a tag for the hand-published version would not complete the first publish through the workflow that the trusted publisher is waiting for.
 
 ## Each release
 

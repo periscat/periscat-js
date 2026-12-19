@@ -6,6 +6,7 @@ const patterns = ['/users/:id/edit', '/users/:id', '/']
 
 createAtalvik({
   key: 'atk_pub_your_key',
+  site: 'app',
   routePattern: () =>
     patterns.find((path) => matchPath(window.location.pathname, { path, exact: true })),
 })

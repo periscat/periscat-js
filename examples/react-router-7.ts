@@ -26,5 +26,6 @@ function patternOf(pathname: string): string | undefined {
 
 createAtalvik({
   key: 'atk_pub_your_key',
+  site: 'app',
   routePattern: () => patternOf(window.location.pathname),
 })

@@ -33,6 +33,10 @@ export async function handler(event: { userId: string; accountId: string }) {
 }
 ```
 
+`timeoutMs` (2000 ms por omisión) es el tiempo total de un `flush()`, reintento incluido: mantenlo por debajo del tiempo límite de tu función.
+
 Documentación completa, privacidad y límites: [README en español](https://github.com/atalvik/atalvik-js#readme).
+
+`timeoutMs` (2000 ms by default) is the total time of one `flush()`, retry included: keep it below your function's timeout.
 
 Full documentation, privacy and limits: [README in English](https://github.com/atalvik/atalvik-js/blob/main/README.en.md).
