@@ -1,0 +1,256 @@
+import {
+  cleanId,
+  cleanProps,
+  isValidName,
+  normalizePath,
+  sendBatch,
+  splitBatches,
+  type AtalvikEvent,
+  type Props,
+  type Transport,
+} from '@atalvik/core'
+import { createIdentity, type Site } from './identity.ts'
+
+export interface WebOptions {
+  key?: string
+  site?: Site
+  appVersion?: string
+  host?: string
+  consent?: boolean
+  debug?: boolean
+  autoPageViews?: boolean
+  routePattern?: () => string | undefined
+}
+export interface AtalvikWeb {
+  identify(userId: string): void
+  setAccount(accountId: string, accountName?: string): void
+  track(name: string, props?: Props): void
+  page(pattern?: string): void
+  setConsent(granted: boolean): void
+  reset(): void
+  flush(): Promise<void>
+}
+export interface ClientEnv {
+  fetch: typeof fetch
+  storage?: Storage
+  uuid: () => string
+  now: () => number
+  path: () => string
+  privacySignal: boolean
+  sleep: (ms: number) => Promise<void>
+  setTimer: (fn: () => void, ms: number) => () => void
+}
+export type Client = AtalvikWeb & { flushOnExit(): void }
+
+const NOOP: Client = {
+  identify() {},
+  setAccount() {},
+  track() {},
+  page() {},
+  setConsent() {},
+  reset() {},
+  flush: () => Promise.resolve(),
+  flushOnExit() {},
+}
+const RESERVED = ['page_viewed', 'session_started']
+const QUEUE_MAX = 200
+const SEND_AT = 20
+const DELAY = 5000
+const EXIT_BYTES = 60_000
+const ENVELOPE = 512
+const BATCH_MAX = 50
+
+// user/acct: epochs (bumped by reset / account change) the event was queued in
+interface Entry {
+  e: AtalvikEvent
+  user: number
+  acct: number
+}
+
+export function createClient(options: WebOptions, env: ClientEnv): Client {
+  try {
+    return build({ ...options }, env)
+  } catch {
+    return NOOP
+  }
+}
+
+function build(o: WebOptions, env: ClientEnv): Client {
+  const warn = (msg: string) => o.debug && console.warn(`[atalvik] ${msg}`)
+  const site: Site = o.site === 'app' ? 'app' : 'public'
+  const key = o.key
+  if (typeof key !== 'string' || !key.startsWith('atk_pub_')) {
+    warn(typeof key === 'string' && key.startsWith('atk_sec_') ? 'secret keys must not be used in the browser' : 'missing or invalid key')
+    return NOOP
+  }
+  if (site === 'public' && env.privacySignal) {
+    warn('privacy signal detected, disabled')
+    return NOOP
+  }
+  const host = typeof o.host === 'string' ? o.host : 'https://in.atalvik.com'
+  const appVersion = typeof o.appVersion === 'string' ? o.appVersion.slice(0, 64) : undefined
+  const routePattern = o.routePattern
+  const transport: Transport = {
+    url: host.replace(/\/+$/, '') + '/v1/events',
+    key,
+    mode: 'public',
+    fetch: env.fetch,
+    sleep: env.sleep,
+    now: () => new Date(env.now()),
+    timeoutMs: 10_000,
+  }
+  const identity = createIdentity({ site, consent: o.consent === true, ...(env.storage && { storage: env.storage }), uuid: env.uuid, now: env.now })
+
+  let queue: Entry[] = []
+  let flight: Entry[] = []
+  const exited = new Set<string>() // in-flight ids already sent by flushOnExit
+  let cycle: Promise<void> | undefined
+  let cancel: (() => void) | undefined
+  let userId: string | undefined
+  let accountId: string | undefined
+  let accountName: string | undefined
+  let userEpoch = 0
+  let acctEpoch = 0
+  let lastPath: string | undefined
+
+  const pattern = (given?: string): string => {
+    let p = given
+    if (p === undefined) {
+      try {
+        p = routePattern?.()
+      } catch {}
+    }
+    return normalizePath(typeof p === 'string' ? p : env.path())
+  }
+
+  const make = (name: string, actor: 'user' | 'system', path: string, props?: Props): AtalvikEvent => {
+    const { sessionId } = identity.touchSession()
+    const e: AtalvikEvent = { id: env.uuid(), name, ts: new Date(env.now()).toISOString(), actor, sessionId, path }
+    if (userId) e.userId = userId
+    else Object.assign(e, identity.current())
+    if (accountId) e.accountId = accountId
+    if (accountName) e.accountName = accountName
+    accountName = undefined
+    if (props) e.props = props
+    if (appVersion) e.appVersion = appVersion
+    return e
+  }
+
+  const arm = () => {
+    cancel ??= env.setTimer(() => void send(), DELAY)
+  }
+  const send = (): Promise<void> => {
+    if (cycle) return cycle
+    cancel?.()
+    cancel = undefined
+    if (!queue.length) return Promise.resolve()
+    flight = queue
+    queue = []
+    const events = flight.map((x) => x.e)
+    const run = async () => {
+      try {
+        for (const g of splitBatches(events, 200_000, BATCH_MAX)) await sendBatch(transport, g)
+      } catch {}
+    }
+    return (cycle = run().then(() => {
+      flight = []
+      exited.clear()
+      cycle = undefined
+      if (queue.length >= SEND_AT) void send()
+      else if (queue.length) arm()
+    }))
+  }
+  const enqueue = (...events: AtalvikEvent[]) => {
+    for (const e of events) queue.push({ e, user: userEpoch, acct: acctEpoch })
+    if (queue.length > QUEUE_MAX) queue.splice(0, queue.length - QUEUE_MAX)
+    if (queue.length >= SEND_AT) void send()
+    else arm()
+  }
+  const emit = (name: string, actor: 'user' | 'system', path: string, props?: Props) => {
+    const isNew = identity.touchSession().isNew
+    const out = []
+    if (isNew) out.push(make('session_started', 'system', path))
+    out.push(make(name, actor, path, props))
+    enqueue(...out)
+  }
+
+  const reset = () => {
+    userId = accountId = accountName = lastPath = undefined
+    userEpoch++
+    acctEpoch++
+    identity.reset()
+  }
+
+  const api: Client = {
+    identify(raw) {
+      const id = cleanId(raw)
+      if (!id || id === userId) return
+      if (userId) reset()
+      userId = id
+      if (site !== 'app') return
+      for (const x of queue) {
+        if (x.user !== userEpoch || x.e.userId) continue
+        x.e.userId = id
+        delete x.e.anonymousId
+        delete x.e.idMode
+      }
+    },
+    setAccount(raw, name) {
+      const id = cleanId(raw)
+      if (!id) return
+      if (accountId && accountId !== id) acctEpoch++
+      accountId = id
+      const n = cleanProps({ n: name })?.n
+      accountName = typeof n === 'string' ? n : undefined
+      if (site !== 'app') return
+      for (const x of queue) if (x.acct === acctEpoch && !x.e.accountId) x.e.accountId = id
+    },
+    track(name, props) {
+      if (!isValidName(name) || RESERVED.includes(name)) return
+      emit(name, 'user', pattern(), cleanProps(props))
+    },
+    page(given) {
+      const raw = env.path()
+      if (raw === lastPath) return
+      lastPath = raw
+      emit('page_viewed', 'user', pattern(given))
+    },
+    setConsent(granted) {
+      identity.setConsent(!!granted)
+      if (site === 'public' && !granted) queue = queue.filter((x) => x.e.idMode !== 'stored')
+    },
+    reset,
+    async flush() {
+      if (cycle) await cycle
+      await send()
+    },
+    flushOnExit() {
+      const pending = [...flight.filter((x) => !exited.has(x.e.id)), ...queue]
+      const enc = new TextEncoder()
+      const chosen: Entry[] = []
+      let bytes = 0
+      for (const x of pending) {
+        const size = enc.encode(JSON.stringify(x.e)).length + 1
+        if (bytes + size + ENVELOPE * Math.ceil((chosen.length + 1) / BATCH_MAX) > EXIT_BYTES) continue
+        bytes += size
+        chosen.push(x)
+      }
+      const set = new Set(chosen)
+      for (const x of chosen) if (flight.includes(x)) exited.add(x.e.id)
+      queue = queue.filter((x) => !set.has(x))
+      for (let i = 0; i < chosen.length; i += BATCH_MAX) {
+        const events = chosen.slice(i, i + BATCH_MAX).map((x) => x.e)
+        void sendBatch(transport, events, { keepalive: true, retries: 0 })
+      }
+    },
+  }
+  const guarded = (fn: (...a: any[]) => any) => (...a: any[]) => {
+    try {
+      const r = fn(...a)
+      return r instanceof Promise ? r.catch(() => {}) : r
+    } catch {
+      warn('internal error')
+    }
+  }
+  return Object.fromEntries(Object.entries(api).map(([k, f]) => [k, guarded(f)])) as unknown as Client
+}
