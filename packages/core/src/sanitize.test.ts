@@ -34,3 +34,26 @@ test('normalizePath', () => {
   expect(normalizePath('/u/ana%40example.com')).toBe('/u/:id')
   expect(normalizePath('')).toBe('/')
 })
+
+test('cleanId rejects any id containing @', () => {
+  for (const bad of ['ana@localhost', '@ana', 'ana@']) expect(cleanId(bad)).toBeUndefined()
+})
+test('normalizePath keeps short words, replaces long segments, never decodes output', () => {
+  expect(normalizePath('/configuracion-general')).toBe('/configuracion-general')
+  expect(normalizePath('/t/' + 'a'.repeat(24))).toBe('/t/' + 'a'.repeat(24))
+  expect(normalizePath('/t/' + 'a'.repeat(25))).toBe('/t/:id')
+  expect(normalizePath('/buscar/x%3Fq=ana%23y')).toBe('/buscar/x%3Fq=ana%23y')
+  expect(normalizePath('/f/a%2F123')).toBe('/f/a%2F123')
+  expect(normalizePath('/u/ana%40b.co%')).toBe('/u/:id')
+})
+test('cleanProps value checks are linear and cover the kept text', () => {
+  const t = Date.now()
+  expect(cleanProps({ a: 'a@'.repeat(50000), b: 'x'.repeat(100000) })).toEqual({ a: 'a@'.repeat(100), b: 'x'.repeat(200) })
+  expect(Date.now() - t).toBeLessThan(200)
+  expect(cleanProps({ a: 'x'.repeat(198) + 'a@b.co' })).toBeUndefined()
+})
+test('cleanProps drops JWTs anywhere in the text', () => {
+  expect(cleanProps({ a: 'Bearer eyJhbGciOi.eyJzdWIi.c2ln' })).toBeUndefined()
+  expect(cleanProps({ a: 'eyJhbGciOi.eyJzdWIi.c2ln\n' })).toBeUndefined()
+  expect(cleanProps({ a: 'eyJhbGciOi.eyJ' + 'z'.repeat(2000) + '.sig' })).toBeUndefined()
+})

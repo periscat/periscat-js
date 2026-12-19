@@ -1,14 +1,14 @@
 import type { Props } from './types.ts'
 
 const NAME = /^[a-z][a-z0-9_]{0,63}$/
-const EMAIL = /[^\s@]+@[^\s@]+\.[^\s@]+/
-const JWT = /^eyJ[\w-]*\.[\w-]+\.[\w-]*$/
+const EMAIL = /[^\s@]@[^\s@]+\.[^\s@]/
+const JWT = /eyJ[\w-]+\.[\w-]+/
 
 export const isValidName = (name: unknown): name is string => typeof name === 'string' && NAME.test(name)
 
 export function cleanId(id: unknown): string | undefined {
   const s = typeof id === 'number' && isFinite(id) ? String(id) : id
-  return typeof s === 'string' && s.trim() !== '' && s.length <= 128 && !EMAIL.test(s) ? s : undefined
+  return typeof s === 'string' && s.trim() !== '' && s.length <= 128 && !s.includes('@') ? s : undefined
 }
 
 export function cleanProps(props: unknown): Props | undefined {
@@ -26,8 +26,9 @@ export function cleanProps(props: unknown): Props | undefined {
         continue
       }
       if (typeof v === 'string') {
-        if (EMAIL.test(v) || JWT.test(v)) continue
-        v = v.slice(0, 200)
+        const head = v.slice(0, 1000)
+        if (EMAIL.test(head) || JWT.test(head)) continue
+        v = head.slice(0, 200)
       } else if (typeof v === 'number' ? !isFinite(v) : typeof v !== 'boolean') continue
       out[k] = v as Props[string]
       n++
@@ -39,11 +40,12 @@ export function cleanProps(props: unknown): Props | undefined {
 }
 
 export function normalizePath(path: string): string {
-  const segs = String(path).split(/[?#]/)[0]!.split('/').filter(Boolean).map((s) => {
+  const segs = String(path).split(/[?#]/)[0]!.split('/').filter(Boolean).map((raw) => {
+    let d = raw
     try {
-      s = decodeURIComponent(s)
+      d = decodeURIComponent(raw)
     } catch {}
-    return /^\d+$/.test(s) || s.length >= 20 || s.includes('@') ? ':id' : s
+    return /^\d+$/.test(d) || d.length > 24 || /@|%40/i.test(raw + d) ? ':id' : raw
   })
   return '/' + segs.join('/')
 }
