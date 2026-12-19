@@ -1,0 +1,200 @@
+import {
+  cleanId,
+  cleanProps,
+  isValidName,
+  normalizeHost,
+  sendBatch,
+  splitBatches,
+  type Actor,
+  type AtalvikEvent,
+  type Props,
+  type SendResult,
+  type Transport,
+} from '@atalvik/core'
+
+export type { Actor, Props, SendResult }
+
+export interface NodeOptions {
+  /** Secret key, starts with `atk_sec_`. Without it the client does nothing. */
+  key?: string
+  /** Destination host, default `https://in.atalvik.com`. */
+  host?: string
+  appVersion?: string
+  /** Print warnings to the console. Never includes the key, ids or event data. */
+  debug?: boolean
+  /** Per attempt, default 3000. */
+  timeoutMs?: number
+}
+
+export interface ServerEvent {
+  name: string
+  userId?: string
+  accountId?: string
+  accountName?: string
+  actor?: Actor
+  props?: Props
+  /** Keep it (and `id`) when retrying so the event is not duplicated. */
+  ts?: Date
+  id?: string
+}
+
+export interface AtalvikNode {
+  track(event: ServerEvent): void
+  /** Sends what is queued. Never rejects; failed events are dropped and counted in `failed`. */
+  flush(): Promise<SendResult>
+}
+
+const RESERVED = ['page_viewed', 'session_started']
+const QUEUE_MAX = 1000
+const BATCH_BYTES = 200_000
+const BATCH_EVENTS = 50
+const TIMEOUT_MS = 3000
+const RETRY_WAIT_MS = 200
+const MAX_TIMER_MS = 2_147_483_647
+const NONE: SendResult = { accepted: 0, rejected: 0, failed: 0 }
+
+const read = (obj: object, key: string): unknown => {
+  try {
+    return (obj as Record<string, unknown>)[key]
+  } catch {
+    return undefined
+  }
+}
+
+export function createAtalvik(options: NodeOptions): AtalvikNode {
+  try {
+    return build(options)
+  } catch {
+    return { track() {}, flush: () => Promise.resolve({ ...NONE }) }
+  }
+}
+
+function build(options: NodeOptions): AtalvikNode {
+  const opt = (k: keyof NodeOptions) => (options && typeof options === 'object' ? read(options, k) : undefined)
+  const debug = opt('debug') === true
+  const warn = (msg: string) => {
+    if (!debug) return
+    try {
+      console.warn(`[atalvik] ${msg}`)
+    } catch {}
+  }
+  const key = opt('key')
+  if (typeof key !== 'string' || !key.startsWith('atk_sec_')) {
+    warn(typeof key === 'string' && key.startsWith('atk_pub_') ? 'public keys must not be used on the server' : 'missing or invalid key')
+    return { track() {}, flush: () => Promise.resolve({ ...NONE }) }
+  }
+  const appVersion = opt('appVersion')
+  const version = typeof appVersion === 'string' ? appVersion.slice(0, 64) : undefined
+  const timeout = opt('timeoutMs')
+  const transport: Transport = {
+    url: normalizeHost(opt('host')) + '/v1/events',
+    key,
+    mode: 'secret',
+    fetch: (input, init) => globalThis.fetch(input, init),
+    sleep: () => new Promise((resolve) => setTimeout(resolve, RETRY_WAIT_MS)), // the single retry waits a fixed time
+    now: () => new Date(),
+    timeoutMs: typeof timeout === 'number' && timeout > 0 ? Math.min(timeout, MAX_TIMER_MS) : TIMEOUT_MS,
+  }
+
+  let queue: AtalvikEvent[] = []
+  const inProgress = new Set<Promise<unknown>>()
+
+  const make = (ev: object): AtalvikEvent | undefined => {
+    const name = read(ev, 'name')
+    if (!isValidName(name) || RESERVED.includes(name)) return undefined
+    let ts = new Date()
+    try {
+      const given = read(ev, 'ts')
+      if (given instanceof Date && !isNaN(given.getTime())) ts = new Date(given.getTime())
+    } catch {}
+    const e: AtalvikEvent = {
+      id: cleanId(read(ev, 'id')) ?? crypto.randomUUID(),
+      name,
+      ts: ts.toISOString(),
+      actor: read(ev, 'actor') === 'system' ? 'system' : 'user',
+    }
+    const userId = cleanId(read(ev, 'userId'))
+    if (userId) e.userId = userId
+    const accountId = cleanId(read(ev, 'accountId'))
+    if (accountId) {
+      e.accountId = accountId
+      const accountName = cleanProps({ n: read(ev, 'accountName') })?.n
+      if (typeof accountName === 'string') e.accountName = accountName
+    }
+    const props = cleanProps(read(ev, 'props'))
+    if (props) e.props = props
+    if (version) e.appVersion = version
+    return e
+  }
+
+  // splitBatches drops what it cannot measure; if it throws, keep what can be batched
+  const plan = (events: AtalvikEvent[]): AtalvikEvent[][] => {
+    try {
+      return splitBatches(events, BATCH_BYTES, BATCH_EVENTS)
+    } catch {
+      const ok = events.filter((e) => {
+        try {
+          splitBatches([e], BATCH_BYTES, BATCH_EVENTS)
+          return true
+        } catch {
+          return false
+        }
+      })
+      try {
+        return splitBatches(ok, BATCH_BYTES, BATCH_EVENTS)
+      } catch {
+        return []
+      }
+    }
+  }
+
+  const deliver = async (events: AtalvikEvent[]): Promise<SendResult> => {
+    const total: SendResult = { accepted: 0, rejected: 0, failed: 0 }
+    try {
+      const batches = plan(events)
+      const results = await Promise.all(
+        batches.map((b) => sendBatch(transport, b, { retries: 1 }).catch((): SendResult => ({ accepted: 0, rejected: 0, failed: b.length }))),
+      )
+      for (const r of results) {
+        total.accepted += r.accepted
+        total.rejected += r.rejected
+        total.failed += r.failed
+      }
+    } catch {}
+    // whatever was not delivered or answered (including events that could not be batched) failed
+    total.failed += Math.max(0, events.length - total.accepted - total.rejected - total.failed)
+    if (total.failed) warn(`${total.failed} event(s) could not be delivered and were dropped`)
+    return total
+  }
+
+  return {
+    track(event) {
+      try {
+        if (!event || typeof event !== 'object') return warn('event ignored')
+        const e = make(event)
+        if (!e) return warn('event ignored: invalid or reserved name')
+        queue.push(e)
+        if (queue.length > QUEUE_MAX) queue.splice(0, queue.length - QUEUE_MAX)
+      } catch {
+        warn('internal error')
+      }
+    },
+    async flush() {
+      try {
+        const earlier = [...inProgress]
+        const events = queue
+        queue = []
+        const own = deliver(events)
+        inProgress.add(own)
+        try {
+          const [result] = await Promise.all([own, ...earlier])
+          return result
+        } finally {
+          inProgress.delete(own)
+        }
+      } catch {
+        return { ...NONE }
+      }
+    },
+  }
+}

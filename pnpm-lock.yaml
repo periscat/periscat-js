@@ -35,6 +35,12 @@ importers:
 
   packages/core: {}
 
+  packages/node:
+    devDependencies:
+      '@atalvik/core':
+        specifier: workspace:*
+        version: link:../core
+
   packages/web:
     devDependencies:
       '@atalvik/core':
