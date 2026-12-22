@@ -43,7 +43,11 @@ export interface ServerEvent {
 
 export interface PeriscatNode {
   track(event: ServerEvent): void
-  /** Sends what is queued. Never rejects; failed events are dropped and counted in `failed`. */
+  /**
+   * Sends what is queued. Never rejects; failed events are dropped and counted in `failed`.
+   * While the service asks to wait (a 429 or a minimum interval) the events stay queued and are not counted in any
+   * field: they go out with a later flush, and are lost if the process ends or the function is not invoked again.
+   */
   flush(): Promise<SendResult>
 }
 
