@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { sendBatch, type Transport } from './transport.ts'
 import type { PeriscatEvent } from './types.ts'
 
@@ -28,6 +28,10 @@ function make(fetchImpl: (...a: any[]) => any, over: Partial<Transport> = {}) {
   return { t, fetch, sleeps }
 }
 const bodyOf = (fetch: ReturnType<typeof vi.fn>, call = 0) => JSON.parse(fetch.mock.calls[call]![1].body)
+
+// jitter at its upper bound, so the waits are exact; the jitter tests choose their own value
+beforeEach(() => void vi.spyOn(Math, 'random').mockReturnValue(1))
+afterEach(() => void vi.restoreAllMocks())
 
 describe('sendBatch', () => {
   it('sends public mode as text/plain with key in the body', async () => {
@@ -330,5 +334,21 @@ describe('sendBatch', () => {
       const envelope = new TextEncoder().encode(JSON.stringify({ ...body, events: [] })).length
       expect(envelope).toBeLessThan(512)
     }
+  })
+})
+
+describe('jitter', () => {
+  it('takes each retry wait at random between zero and its base', async () => {
+    vi.mocked(Math.random).mockReturnValueOnce(0.5).mockReturnValueOnce(0.25).mockReturnValueOnce(0)
+    const { t, sleeps } = make(async () => reply(503))
+    await sendBatch(t, events)
+    expect(sleeps).toEqual([500, 1000, 0])
+  })
+
+  it('also applies to the fixed wait of the server SDK', async () => {
+    vi.mocked(Math.random).mockReturnValue(0.5)
+    const { t, sleeps } = make(async () => reply(503), { waitMs: 200 })
+    await sendBatch(t, events, { retries: 1 })
+    expect(sleeps).toEqual([100])
   })
 })

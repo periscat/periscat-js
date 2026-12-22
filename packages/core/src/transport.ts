@@ -33,7 +33,7 @@ export async function sendBatch(
   try {
     for (let i = 0; i <= retries; i++) {
       if (i) {
-        const wait = t.waitMs ?? DELAYS[Math.min(i, DELAYS.length) - 1]!
+        const wait = Math.random() * (t.waitMs ?? DELAYS[Math.min(i, DELAYS.length) - 1]!)
         if (left() <= wait) break
         await t.sleep(wait)
       }

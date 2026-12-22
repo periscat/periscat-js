@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPeriscat, type PeriscatNode, type NodeOptions, type ServerEvent } from './index.ts'
 
 const KEY = 'psc_sec_test'
@@ -20,6 +20,8 @@ interface Hit {
 type Handler = (hit: Hit, res: ServerResponse, n: number) => void
 
 const servers: Server[] = []
+// jitter at its upper bound, so the retry waits are exact
+beforeEach(() => void vi.spyOn(Math, 'random').mockReturnValue(1))
 afterEach(() => {
   for (const s of servers.splice(0)) {
     s.closeAllConnections()
