@@ -557,6 +557,36 @@ describe('failures', () => {
   })
 })
 
+describe('rejected key (401, 403)', () => {
+  it.each([401, 403])('after a %i it drops the queue and makes no more requests', async (status) => {
+    let release!: (r: Response) => void
+    const fetch = vi.fn(() => new Promise<Response>((r) => (release = r)))
+    vi.stubGlobal('fetch', fetch)
+    const node = createPeriscat({ key: KEY })
+    node.track({ name: 'a_b' })
+    const first = node.flush()
+    node.track({ name: 'c_d' }) // queued while the first request is out
+    release(new Response('', { status }))
+    expect(await first).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(() => node.track({ name: 'e_f' })).not.toThrow()
+    expect(await node.flush()).toEqual(ZERO)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('warns once with debug, without the key', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', async () => new Response('', { status: 401 }))
+    const node = createPeriscat({ key: KEY, debug: true })
+    for (let i = 0; i < 120; i++) node.track({ name: 'a_b' }) // three requests, all rejected
+    await node.flush()
+    node.track({ name: 'a_b' })
+    await node.flush()
+    const lines = warn.mock.calls.map((c) => String(c[0]))
+    expect(lines.filter((l) => /sending stopped/.test(l))).toHaveLength(1)
+    expect(JSON.stringify(lines)).not.toContain(KEY)
+  })
+})
+
 describe('timers and global fetch', () => {
   it('has no timer outside flush and none left after it', async () => {
     vi.useFakeTimers()

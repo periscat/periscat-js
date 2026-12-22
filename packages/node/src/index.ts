@@ -101,12 +101,19 @@ function build(options: NodeOptions): PeriscatNode {
     waitMs: RETRY_WAIT_MS, // the single retry waits a fixed time
     now: () => new Date(),
     timeoutMs: typeof timeout === 'number' && timeout > 0 ? Math.min(timeout, MAX_TIMER_MS) : TIMEOUT_MS,
+    gate: {},
   }
 
   let queue: PeriscatEvent[] = []
   let shortUntil = 0 // after a full flush with failures, flushes make one short attempt until this time
   let overflowed = false // the overflow warning is printed once per fill
   const inProgress = new Set<Promise<unknown>>()
+  let discarded = 0 // queued events dropped when the key was rejected, not yet counted by a flush
+  transport.onStop = () => {
+    discarded = queue.length
+    queue = []
+    warn('key rejected (401 or 403), sending stopped')
+  }
 
   const make = (ev: object): PeriscatEvent | undefined => {
     const name = read(ev, 'name')
@@ -171,7 +178,8 @@ function build(options: NodeOptions): PeriscatNode {
     )
     const batched = batches.reduce((n, b) => n + b.length, 0)
     // events that could not be batched were dropped by the planner: they count as failed
-    const total: SendResult = { accepted: 0, rejected: 0, failed: events.length - batched }
+    const total: SendResult = { accepted: 0, rejected: 0, failed: events.length - batched + discarded }
+    discarded = 0
     for (const r of results) {
       total.accepted += r.accepted
       total.rejected += r.rejected
@@ -188,6 +196,7 @@ function build(options: NodeOptions): PeriscatNode {
   return {
     track(event) {
       try {
+        if (transport.gate.stopped) return
         if (!event || typeof event !== 'object') return warn('event ignored')
         const e = make(event)
         if (!e) return warn('event ignored: invalid or reserved name')

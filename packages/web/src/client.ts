@@ -105,6 +105,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     now: () => new Date(env.now()),
     timeoutMs: 10_000,
     sdk: SDK,
+    gate: {},
   }
   const identity = createIdentity({ site, consent: typeof o.consent === 'boolean' ? o.consent : undefined, ...(env.storage && { storage: env.storage }), uuid: env.uuid, now: env.now })
 
@@ -158,6 +159,17 @@ function build(o: WebOptions, env: ClientEnv): Client {
       void send()
     }, DELAY)
   }
+  const drop = () => {
+    queue = []
+    flight = []
+    exited.clear()
+    cancel?.()
+    cancel = undefined
+  }
+  transport.onStop = () => {
+    drop()
+    warn('key rejected (401 or 403), sending stopped')
+  }
   const send = (): Promise<void> => {
     if (cycle) return cycle
     cancel?.()
@@ -187,6 +199,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     }))
   }
   const enqueue = (...events: PeriscatEvent[]) => {
+    if (transport.gate.stopped) return
     for (const e of events) queue.push({ e, user: userEpoch, acct: acctEpoch })
     if (queue.length > QUEUE_MAX) queue.splice(0, queue.length - QUEUE_MAX)
     if (queue.length >= SEND_AT) void send()
@@ -199,11 +212,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     withdrawals++
     if (carrier && [...queue, ...flight].some((x) => x.e === carrier!.e)) accountName = carrier.n
     carrier = undefined
-    queue = []
-    flight = []
-    exited.clear()
-    cancel?.()
-    cancel = undefined
+    drop()
   }
   const emit = (name: string, path: string, props?: Props) => {
     if (identity.sync()) withdraw()
@@ -291,6 +300,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
       await send()
     },
     flushOnExit() {
+      if (transport.gate.stopped) return
       const pending = [...flight.filter((x) => !exited.has(x.e.id)), ...queue]
       const enc = new TextEncoder()
       const chosen: { x: Entry; size: number }[] = []

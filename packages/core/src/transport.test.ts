@@ -23,6 +23,7 @@ function make(fetchImpl: (...a: any[]) => any, over: Partial<Transport> = {}) {
     now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, tick++)),
     sdk: { name: '@periscat/web', version: '9.9.9' },
     timeoutMs: 1000,
+    gate: {},
     ...over,
   }
   return { t, fetch, sleeps }
@@ -145,7 +146,7 @@ describe('sendBatch', () => {
     expect(sleeps).toEqual([])
   })
 
-  it.each([300, 400, 401, 404, 413, 429])('makes a single attempt on %i', async (status) => {
+  it.each([300, 400, 401, 403, 404, 413, 429])('makes a single attempt on %i', async (status) => {
     const { t, fetch, sleeps } = make(async () => reply(status))
     expect(await sendBatch(t, events)).toEqual({ accepted: 0, rejected: 0, failed: 2 })
     expect(fetch).toHaveBeenCalledTimes(1)
@@ -350,5 +351,36 @@ describe('jitter', () => {
     const { t, sleeps } = make(async () => reply(503), { waitMs: 200 })
     await sendBatch(t, events, { retries: 1 })
     expect(sleeps).toEqual([100])
+  })
+})
+
+describe('rejected key', () => {
+  it.each([401, 403])('after a %i nothing else is sent and onStop runs once', async (status) => {
+    const onStop = vi.fn()
+    const { t, fetch } = make(async () => reply(status), { onStop })
+    expect(await Promise.all([sendBatch(t, events), sendBatch(t, events)])).toEqual([
+      { accepted: 0, rejected: 0, failed: 2 },
+      { accepted: 0, rejected: 0, failed: 2 },
+    ])
+    fetch.mockClear()
+    expect(await sendBatch(t, events)).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).not.toHaveBeenCalled()
+    expect(t.gate.stopped).toBe(true)
+    expect(onStop).toHaveBeenCalledTimes(1)
+  })
+
+  it('never rejects when onStop throws', async () => {
+    const { t } = make(async () => reply(401), {
+      onStop: () => {
+        throw new Error('x')
+      },
+    })
+    expect(await sendBatch(t, events)).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+  })
+
+  it('a retry that was waiting does not go out once another request got a 401', async () => {
+    const { t, fetch } = make(async () => reply(503), { sleep: async () => void (t.gate.stopped = true) })
+    await sendBatch(t, events)
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 })

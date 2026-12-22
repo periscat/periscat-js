@@ -1009,3 +1009,71 @@ describe('events while a cancelled cycle waits to retry', () => {
     expect(s.sent().map((e) => e.name)).toContain('c_d')
   })
 })
+
+describe('rejected key (401, 403)', () => {
+  const rejected = (status: number) => async () => new Response('', { status })
+
+  it.each([401, 403])('after a %i it drops the queue and sends nothing else in this page', async (status) => {
+    const s = setup({ site: 'app' })
+    let release!: (r: Response) => void
+    s.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)))
+    s.client.track('a_b')
+    const first = s.client.flush()
+    s.client.track('c_d')
+    release(new Response('', { status }))
+    await first
+    s.client.track('e_f')
+    s.client.identify('usr_1')
+    s.client.setAccount('acc_1')
+    s.client.page()
+    for (let i = 0; i < 30; i++) s.client.track('g_h')
+    s.fire()
+    await expect(s.client.flush()).resolves.toBeUndefined()
+    s.client.flushOnExit()
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+    expect(s.timers.filter((x) => x.live)).toEqual([])
+  })
+
+  it('does not send the remaining batches of the cycle', async () => {
+    const s = setup({ site: 'app' })
+    let release!: (r: Response) => void
+    s.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)))
+    s.client.track('a_b')
+    const first = s.client.flush()
+    for (let i = 0; i < 120; i++) s.client.track('c_d')
+    release(new Response('{}', { status: 200 }))
+    s.fetchMock.mockImplementation(rejected(401))
+    await first
+    await s.client.flush()
+    expect(s.fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('a 401 on the exit send stops the client too', async () => {
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementation(rejected(401))
+    s.client.track('a_b')
+    s.client.flushOnExit()
+    await new Promise((r) => setTimeout(r, 0))
+    s.client.track('c_d')
+    await s.client.flush()
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('warns once with debug, without the key, and is silent without it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const quiet = setup({ site: 'app' })
+    quiet.fetchMock.mockImplementation(rejected(403))
+    quiet.client.track('a_b')
+    await quiet.client.flush()
+    expect(warn).not.toHaveBeenCalled()
+    const s = setup({ site: 'app', debug: true })
+    s.fetchMock.mockImplementation(rejected(403))
+    for (let i = 0; i < 60; i++) s.client.track('a_b') // two exit requests, both rejected
+    s.client.flushOnExit()
+    await new Promise((r) => setTimeout(r, 0))
+    await s.client.flush()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(KEY)
+    warn.mockRestore()
+  })
+})

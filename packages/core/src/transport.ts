@@ -1,5 +1,11 @@
 import type { PeriscatEvent, Batch, SendResult } from './types.ts'
 
+/** What the service has answered so far: shared by every send of one client. */
+export interface Gate {
+  /** The key was rejected (401 or 403): nothing else is sent. */
+  stopped?: boolean
+}
+
 export interface Transport {
   url: string
   key: string
@@ -12,6 +18,9 @@ export interface Transport {
   waitMs?: number
   /** Which SDK and version sends: part of every request. */
   sdk: { name: string; version: string }
+  gate: Gate
+  /** Called once, when the key is rejected. */
+  onStop?: () => void
 }
 
 const DELAYS = [1000, 4000, 16000]
@@ -37,7 +46,7 @@ export async function sendBatch(
         if (left() <= wait) break
         await t.sleep(wait)
       }
-      if (opts.cancelled?.()) return failed
+      if (t.gate.stopped || opts.cancelled?.()) return failed
       const batch: Batch = { v: 1, sentAt: t.now().toISOString(), sdk: t.sdk, events }
       if (pub) batch.key = t.key
       const body = JSON.stringify(batch)
@@ -61,6 +70,10 @@ export async function sendBatch(
           } catch {}
           const ok = Number.isInteger(data?.accepted) && data.accepted >= 0 && Array.isArray(data.rejected)
           return ok ? { accepted: data.accepted, rejected: data.rejected.length, failed: 0 } : { accepted: n, rejected: 0, failed: 0 }
+        }
+        if ((res.status === 401 || res.status === 403) && !t.gate.stopped) {
+          t.gate.stopped = true
+          t.onStop?.()
         }
         if (res.status < 500 && res.status !== 408) return failed
       } catch {
