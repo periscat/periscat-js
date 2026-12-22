@@ -478,6 +478,24 @@ describe('format version', () => {
   })
 })
 
+describe('clock set back', () => {
+  const NOW = Date.UTC(2026, 0, 1)
+  const HOUR = 3_600_000
+
+  it.each([
+    ['a 429 wait', () => new Response('', { status: 429, headers: { 'Retry-After': '86400' } }), 305_000],
+    ['a minimum interval', () => reply(202, { control: { minIntervalSeconds: 60 } }), 60_000],
+  ])('never stretches %s beyond its maximum, and it still runs out', async (_n, answer, max) => {
+    let at = NOW
+    const { t } = make(async () => answer(), { now: () => new Date(at) })
+    await sendBatch(t, events)
+    at -= 1000 * HOUR // more than setTimeout can hold
+    expect(pauseLeft(t)).toBeLessThanOrEqual(max)
+    at += max
+    expect(pauseLeft(t)).toBe(0)
+  })
+})
+
 describe('server control', () => {
   const NOW = Date.UTC(2026, 0, 1)
 

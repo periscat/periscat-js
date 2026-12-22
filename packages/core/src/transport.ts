@@ -40,8 +40,12 @@ const MAX_PAUSE = 300_000
 /** How long requests are still held back (429 or minimum interval), in ms. The exit send of a page skips the interval. */
 export function pauseLeft(t: Transport, exit?: boolean): number {
   const g = t.gate
-  const at = Math.max(g.until ?? 0, !exit && g.interval ? g.last! + g.interval : 0)
-  return at ? Math.max(0, at - t.now().getTime()) : 0
+  if (!g.until && !g.interval) return 0
+  const now = t.now().getTime()
+  // a clock set back must not stretch a wait (nor overflow setTimeout): what is stored is pulled back with it
+  g.until = Math.min(g.until ?? 0, now + MAX_PAUSE + 5000)
+  g.last = Math.min(g.last!, now)
+  return Math.max(0, g.until - now, !exit && g.interval ? g.last + g.interval - now : 0)
 }
 
 // Retry-After (seconds or an HTTP date) plus up to 1 s; without a usable one, exponential backoff with full jitter,
