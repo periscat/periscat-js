@@ -12,13 +12,13 @@
     "privacy",
     "spa"
   ],
-  "homepage": "https://github.com/Enterlapps/periscat-js#readme",
+  "homepage": "https://github.com/periscat/periscat-js#readme",
   "bugs": {
-    "url": "https://github.com/Enterlapps/periscat-js/issues"
+    "url": "https://github.com/periscat/periscat-js/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Enterlapps/periscat-js.git",
+    "url": "git+https://github.com/periscat/periscat-js.git",
     "directory": "packages/web"
   },
   "license": "MIT",

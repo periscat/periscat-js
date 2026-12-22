@@ -23,8 +23,8 @@ periscat.track('quote_requested', { plan: 'pro', seats: 5 })
 
 Si tu página usa Content-Security-Policy, permite `connect-src https://in.periscat.com`. Con una sesión iniciada, usa `site: 'app'` e `identify()` (ver la documentación completa).
 
-Documentación completa, privacidad y límites: [README en español](https://github.com/Enterlapps/periscat-js#readme).
+Documentación completa, privacidad y límites: [README en español](https://github.com/periscat/periscat-js#readme).
 
 If your page uses a Content-Security-Policy, allow `connect-src https://in.periscat.com`. For signed-in people use `site: 'app'` and `identify()` (see the full documentation).
 
-Full documentation, privacy and limits: [README in English](https://github.com/Enterlapps/periscat-js/blob/main/README.en.md).
+Full documentation, privacy and limits: [README in English](https://github.com/periscat/periscat-js/blob/main/README.en.md).
