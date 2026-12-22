@@ -3,8 +3,8 @@ import { normalizeHost } from './host.ts'
 
 describe('normalizeHost', () => {
   it('defaults to the hosted endpoint', () => {
-    expect(normalizeHost(undefined)).toBe('https://in.atalvik.com')
-    expect(normalizeHost(42)).toBe('https://in.atalvik.com')
+    expect(normalizeHost(undefined)).toBe('https://in.periscat.com')
+    expect(normalizeHost(42)).toBe('https://in.periscat.com')
   })
   it('removes trailing slashes only', () => {
     expect(normalizeHost('https://x.test///')).toBe('https://x.test')

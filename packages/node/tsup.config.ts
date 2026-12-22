@@ -8,10 +8,10 @@ export default defineConfig({
   format: ['esm', 'cjs'],
   // inline the private core types so the published .d.ts never mentions it
   dts: {
-    resolve: [/^@atalvik\/core/],
-    compilerOptions: { baseUrl: '.', paths: { '@atalvik/core': ['../core/src/index.ts'] } },
+    resolve: [/^@periscat\/core/],
+    compilerOptions: { baseUrl: '.', paths: { '@periscat/core': ['../core/src/index.ts'] } },
   },
-  noExternal: ['@atalvik/core'],
+  noExternal: ['@periscat/core'],
   // the SDK names its own version in every request, without bundling package.json
   define: { __SDK_VERSION__: JSON.stringify(version) },
   clean: true,

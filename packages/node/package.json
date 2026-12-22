@@ -1,9 +1,9 @@
 {
-  "name": "@atalvik/node",
+  "name": "@periscat/node",
   "version": "0.1.0",
-  "description": "Server SDK for Atalvik usage analytics. Send events from Node.js servers and serverless functions, no dependencies.",
+  "description": "Server SDK for Periscat usage analytics. Send events from Node.js servers and serverless functions, no dependencies.",
   "keywords": [
-    "atalvik",
+    "periscat",
     "analytics",
     "usage-analytics",
     "product-analytics",
@@ -13,13 +13,13 @@
     "lambda",
     "serverless"
   ],
-  "homepage": "https://github.com/atalvik/atalvik-js#readme",
+  "homepage": "https://github.com/periscat/periscat-js#readme",
   "bugs": {
-    "url": "https://github.com/atalvik/atalvik-js/issues"
+    "url": "https://github.com/periscat/periscat-js/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/atalvik/atalvik-js.git",
+    "url": "git+https://github.com/periscat/periscat-js.git",
     "directory": "packages/node"
   },
   "license": "MIT",

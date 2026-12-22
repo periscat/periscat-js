@@ -1,4 +1,4 @@
-import { cleanId, type IdMode } from '@atalvik/core'
+import { cleanId, type IdMode } from '@periscat/core'
 
 export type Site = 'public' | 'app'
 export interface IdentityDeps {
@@ -22,8 +22,8 @@ interface Session {
   last: number
 }
 
-const ANON = 'atalvik_anon'
-const SESSION = 'atalvik_session'
+const ANON = 'periscat_anon'
+const SESSION = 'periscat_session'
 const TIMEOUT = 30 * 60_000
 const SKEW = 60_000 // a clock may step back this much without ending the session
 

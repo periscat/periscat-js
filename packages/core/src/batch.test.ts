@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { splitBatches } from './batch.ts'
-import type { AtalvikEvent } from './types.ts'
+import type { PeriscatEvent } from './types.ts'
 
-const ev = (i: number, name = 'clicked'): AtalvikEvent => ({
+const ev = (i: number, name = 'clicked'): PeriscatEvent => ({
   id: `id-${i}`,
   name,
   ts: '2026-01-01T00:00:00.000Z',
   actor: 'user',
 })
-const size = (events: AtalvikEvent[]) => new TextEncoder().encode(JSON.stringify(events)).length
+const size = (events: PeriscatEvent[]) => new TextEncoder().encode(JSON.stringify(events)).length
 
 describe('splitBatches', () => {
   it('returns [] for no events', () => {

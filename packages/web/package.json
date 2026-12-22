@@ -1,9 +1,9 @@
 {
-  "name": "@atalvik/web",
+  "name": "@periscat/web",
   "version": "0.1.0",
-  "description": "Browser SDK for Atalvik usage analytics. Page views, sessions and custom events, no dependencies, under 5 KB gzipped.",
+  "description": "Browser SDK for Periscat usage analytics. Page views, sessions and custom events, no dependencies, under 5 KB gzipped.",
   "keywords": [
-    "atalvik",
+    "periscat",
     "analytics",
     "usage-analytics",
     "product-analytics",
@@ -12,13 +12,13 @@
     "privacy",
     "spa"
   ],
-  "homepage": "https://github.com/atalvik/atalvik-js#readme",
+  "homepage": "https://github.com/periscat/periscat-js#readme",
   "bugs": {
-    "url": "https://github.com/atalvik/atalvik-js/issues"
+    "url": "https://github.com/periscat/periscat-js/issues"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/atalvik/atalvik-js.git",
+    "url": "git+https://github.com/periscat/periscat-js.git",
     "directory": "packages/web"
   },
   "license": "MIT",

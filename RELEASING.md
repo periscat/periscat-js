@@ -4,7 +4,7 @@
 
 Do not push a `v*` tag until all of these are done.
 
-- [ ] **The real repository URL.** `repository`, `homepage` and `bugs` in `packages/web/package.json` and `packages/node/package.json`, the links in the package READMEs and `SECURITY.md` assume `github.com/atalvik/atalvik-js`, which does not exist yet. Create the repository, put its real URL in all of them, and set the same URL in the npm trusted publisher below. npm requires `repository.url` to match the GitHub repository exactly.
+- [ ] **The real repository URL.** `repository`, `homepage` and `bugs` in `packages/web/package.json` and `packages/node/package.json`, the links in the package READMEs and `SECURITY.md` assume `github.com/periscat/periscat-js`, which does not exist yet. Create the repository, put its real URL in all of them, and set the same URL in the npm trusted publisher below. npm requires `repository.url` to match the GitHub repository exactly.
 - [ ] **One green CI run on Linux.** All development so far happened on Windows. Push to the repository and get one passing run of `ci.yml` (install, build, typecheck, tests, Playwright, size, docs, package check, Node 20 smoke test) before tagging.
 - [ ] **Protect the `npm` environment** (below).
 - [ ] **Publish the first version by hand and set up trusted publishing** (below).
@@ -22,14 +22,14 @@ Confirmed in npm's documentation (docs.npmjs.com/trusted-publishers and docs.npm
 - The settings take the GitHub user or organization, the repository, the workflow file name with its extension (`release.yml`, not a path) and, optionally, the environment name. A new configuration must complete a first successful publish within 2 days or it expires.
 - Publishing through it needs npm 11.5.1 or later; `release.yml` checks this.
 
-So neither `@atalvik/web` nor `@atalvik/node` can have a trusted publisher before it exists, and the first version of each has to be published once without it:
+So neither `@periscat/web` nor `@periscat/node` can have a trusted publisher before it exists, and the first version of each has to be published once without it:
 
-1. From a clean checkout of the release commit, on a machine of a maintainer who is a member of the `@atalvik` npm scope and has two-factor authentication on: `pnpm install --frozen-lockfile`, `pnpm build`, `node scripts/check-package.mjs`.
+1. From a clean checkout of the release commit, on a machine of a maintainer who is a member of the `@periscat` npm scope and has two-factor authentication on: `pnpm install --frozen-lockfile`, `pnpm build`, `node scripts/check-package.mjs`.
 2. `npm publish ./packages/web --access public` and `npm publish ./packages/node --access public`, answering the two-factor prompt. This version has no provenance, because provenance is only generated from the CI workflow.
 3. In each package's settings (or with `npm trust github`), add the trusted publisher: GitHub Actions, the real repository, workflow `release.yml`, environment `npm`. Do it within 2 days of creating it or it expires.
 4. From the next version on, publish only through the workflow.
 
-Not confirmed by npm's documentation: whether npm offers any way to reserve a package name or create a trusted publisher before the first publish (for example through the website). If that exists, it replaces step 2; check the npm documentation or ask npm support before relying on it. The `@atalvik` scope itself has to exist and be owned by the maintainers; creating it is outside this repository.
+Not confirmed by npm's documentation: whether npm offers any way to reserve a package name or create a trusted publisher before the first publish (for example through the website). If that exists, it replaces step 2; check the npm documentation or ask npm support before relying on it. The `@periscat` scope itself has to exist and be owned by the maintainers; creating it is outside this repository.
 
 Tag only versions that are not on npm yet: `release.yml` skips a package whose exact version is already there, so a tag for the hand-published version would not complete the first publish through the workflow that the trusted publisher is waiting for.
 

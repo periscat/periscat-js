@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 import { createClient, type ClientEnv, type WebOptions } from './client.ts'
 
-const KEY = 'atk_pub_test'
+const KEY = 'psc_pub_test'
 
 function fakeStorage() {
   const data = new Map<string, string>()
@@ -55,7 +55,7 @@ describe('disabled client', () => {
   it.each([
     ['no key', { key: undefined }, {}],
     ['wrong key', { key: 'nope' }, {}],
-    ['secret key', { key: 'atk_sec_test' }, {}],
+    ['secret key', { key: 'psc_sec_test' }, {}],
     ['privacy signal in public', {}, { privacySignal: true }],
   ])('%s: touches neither fetch nor storage', async (_n, opts, env) => {
     const s = setup(opts as Partial<WebOptions>, env)
@@ -82,15 +82,15 @@ describe('disabled client', () => {
 
   it('secret key warns with debug and never prints the key', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    setup({ key: 'atk_sec_test', debug: true })
+    setup({ key: 'psc_sec_test', debug: true })
     expect(warn).toHaveBeenCalled()
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('atk_sec_test')
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('psc_sec_test')
     warn.mockRestore()
   })
 
   it('stays silent without debug', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    setup({ key: 'atk_sec_test' })
+    setup({ key: 'psc_sec_test' })
     expect(warn).not.toHaveBeenCalled()
     warn.mockRestore()
   })
@@ -102,7 +102,7 @@ describe('wire format', () => {
     const s = setup()
     s.client.track('a_b')
     await s.client.flush()
-    expect(s.bodies()[0].sdk).toEqual({ name: '@atalvik/web', version: pkg.version })
+    expect(s.bodies()[0].sdk).toEqual({ name: '@periscat/web', version: pkg.version })
   })
 })
 
@@ -121,7 +121,7 @@ describe('sending', () => {
     const s = setup()
     s.client.track('a_b')
     await s.client.flush()
-    expect(s.fetchMock.mock.calls[0]![0]).toBe('https://in.atalvik.com/v1/events')
+    expect(s.fetchMock.mock.calls[0]![0]).toBe('https://in.periscat.com/v1/events')
   })
 
   it('sends after 5 s', async () => {
@@ -805,7 +805,7 @@ describe('other tabs', () => {
     const session1 = last(a, 'a_b').sessionId
     expect(last(b, 'a_b').sessionId).toBe(session1)
     a.client.reset()
-    expect(storage.data.get('atalvik_anon')).toBeDefined()
+    expect(storage.data.get('periscat_anon')).toBeDefined()
     b.client.track('c_d')
     await b.client.flush()
     expect(last(b, 'c_d').sessionId).not.toBe(session1)
@@ -814,16 +814,16 @@ describe('other tabs', () => {
     a2.client.track('e_f')
     await a2.client.flush()
     expect(a2.sent().every((e) => e.userId === 'p2' && e.sessionId !== session1)).toBe(true)
-    expect(JSON.parse(storage.data.get('atalvik_session')!).id).not.toBe(session1)
+    expect(JSON.parse(storage.data.get('periscat_session')!).id).not.toBe(session1)
   })
 
   it('app: an id that someone cleared is created again with a new session', async () => {
     const { b, storage } = pair({ site: 'app' })
     b.client.track('a_b')
-    storage.data.delete('atalvik_anon')
+    storage.data.delete('periscat_anon')
     b.client.track('c_d')
     await b.client.flush()
-    expect(storage.data.get('atalvik_anon')).toBeDefined()
+    expect(storage.data.get('periscat_anon')).toBeDefined()
     expect(b.sent().map((e) => e.name)).toEqual(['session_started', 'a_b', 'session_started', 'c_d'])
   })
 

@@ -2,7 +2,7 @@
 # Publishes one packed package (a .tgz made by `npm pack`) unless its exact version is already on npm, so a
 # half-finished release can be re-run. "Not found" means publish; any other registry error stops the release.
 # It reads the name and version from the tarball itself, so it needs no checkout and no installed dependencies.
-# Usage: scripts/publish-if-new.sh release/atalvik-web-0.1.0.tgz
+# Usage: scripts/publish-if-new.sh release/periscat-web-0.1.0.tgz
 # PUBLISH_CMD (default: npm publish <tarball> --provenance --access public) exists so the logic can be tried without publishing.
 set -euo pipefail
 

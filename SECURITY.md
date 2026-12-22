@@ -10,7 +10,7 @@ Include what you found, the package and version, and the steps to reproduce it. 
 
 ## Supported versions
 
-Only the latest published version of `@atalvik/web` and `@atalvik/node` receives fixes.
+Only the latest published version of `@periscat/web` and `@periscat/node` receives fixes.
 
 ## What is in scope
 

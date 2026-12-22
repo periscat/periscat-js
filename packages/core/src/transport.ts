@@ -1,4 +1,4 @@
-import type { AtalvikEvent, Batch, SendResult } from './types.ts'
+import type { PeriscatEvent, Batch, SendResult } from './types.ts'
 
 export interface Transport {
   url: string
@@ -16,7 +16,7 @@ const DELAYS = [1000, 4000, 16000]
 
 export async function sendBatch(
   t: Transport,
-  events: AtalvikEvent[],
+  events: PeriscatEvent[],
   opts: { keepalive?: boolean; retries?: number; cancelled?: () => boolean; budgetMs?: number } = {},
 ): Promise<SendResult> {
   const n = events.length

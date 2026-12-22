@@ -10,7 +10,7 @@ const received = async (request: APIRequestContext) => (await (await request.get
 const eventsOf = (r: Received) => r.batches.flatMap((b) => JSON.parse(b.body).events as any[])
 const setMode = (request: APIRequestContext, mode: string) => request.post(`${API}/mode`, { data: { mode } })
 const flush = (page: Page) =>
-  page.evaluate(() => Promise.all([(window as any).atalvik.flush(), (window as any).atalvik2?.flush()]))
+  page.evaluate(() => Promise.all([(window as any).periscat.flush(), (window as any).periscat2?.flush()]))
 const open = async (page: Page, query = '') => {
   await page.goto(`/?host=${encodeURIComponent(API)}${query}`)
   await page.waitForFunction(() => (window as any).ready)
@@ -62,12 +62,12 @@ test('creating the client twice records one view per navigation', async ({ page,
   await page.waitForTimeout(50)
   await flush(page)
   expect(paths(await received(request))).toEqual(['/', '/once'])
-  expect(await page.evaluate(() => (window as any).atalvik2 === (window as any).atalvik)).toBe(true)
+  expect(await page.evaluate(() => (window as any).periscat2 === (window as any).periscat)).toBe(true)
 })
 
 test('leaving before the 5 s timer delivers what is pending', async ({ page, request }) => {
   await open(page)
-  await page.evaluate(() => (window as any).atalvik.track('before_exit'))
+  await page.evaluate(() => (window as any).periscat.track('before_exit'))
   await page.goto('about:blank')
   await expect.poll(async () => names(await received(request))).toEqual(['session_started', 'page_viewed', 'before_exit'])
   expectCleanRequests(await received(request))
@@ -81,7 +81,7 @@ test('leaving with 150 KB pending delivers the oldest events up to 60 KB', async
   await page.evaluate(() => {
     const filler = 'x'.repeat(200)
     const props = Object.fromEntries(Array.from({ length: 19 }, (_, i) => [`p${i}`, filler]))
-    for (let i = 0; i < 40; i++) (window as any).atalvik.track('bulk_event', { ...props, i })
+    for (let i = 0; i < 40; i++) (window as any).periscat.track('bulk_event', { ...props, i })
   })
   await expect.poll(async () => (await received(request)).batches.length).toBeGreaterThan(0)
   expect((await received(request)).options).toBe(0)
@@ -106,12 +106,12 @@ for (const mode of ['error', 'drop']) {
     page.on('pageerror', (e) => errors.push(e))
     await setMode(request, mode)
     await open(page)
-    await page.evaluate(() => void (window as any).atalvik.flush())
+    await page.evaluate(() => void (window as any).periscat.flush())
     await expect.poll(async () => (await received(request)).batches.length).toBeGreaterThan(1) // a retry happened
     await page.click('#click')
     await page.click('#click')
     await expect(page.locator('#count')).toHaveText('2')
-    await page.evaluate(() => (window as any).atalvik.track('after_failure'))
+    await page.evaluate(() => (window as any).periscat.track('after_failure'))
     expect(errors).toEqual([])
   })
 }

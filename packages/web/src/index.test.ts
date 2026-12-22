@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const load = async () => (await import('./index.ts')).createAtalvik
+const load = async () => (await import('./index.ts')).createPeriscat
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -10,7 +10,7 @@ afterEach(() => {
 describe('without a browser', () => {
   it('returns an inert client when there is no window', async () => {
     expect(typeof window).toBe('undefined')
-    const client = (await load())({ key: 'atk_pub_test' })
+    const client = (await load())({ key: 'psc_pub_test' })
     client.track('a_b')
     client.identify('usr_1')
     await expect(client.flush()).resolves.toBeUndefined()
@@ -29,7 +29,7 @@ describe('without a browser', () => {
       addEventListener: vi.fn(),
     }
     vi.stubGlobal('window', win)
-    const client = (await load())({ key: 'atk_pub_test' })
+    const client = (await load())({ key: 'psc_pub_test' })
     client.track('a_b')
     await expect(client.flush()).resolves.toBeUndefined()
     expect(win.addEventListener).not.toHaveBeenCalled()

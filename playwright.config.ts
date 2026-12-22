@@ -10,7 +10,7 @@ export default defineConfig({
   use: { baseURL: `http://127.0.0.1:${PAGE_PORT}`, browserName: 'chromium' },
   projects: [{ name: 'chromium', use: { browserName: 'chromium' } }],
   webServer: {
-    command: 'pnpm --filter @atalvik/web build && node e2e/server.ts',
+    command: 'pnpm --filter @periscat/web build && node e2e/server.ts',
     url: `http://127.0.0.1:${PAGE_PORT}/`,
     reuseExistingServer: false,
     timeout: 60_000,

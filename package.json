@@ -1,5 +1,5 @@
 {
-  "name": "atalvik-js",
+  "name": "periscat-js",
   "private": true,
   "type": "module",
   "packageManager": "pnpm@10.30.3",
@@ -16,7 +16,7 @@
     "check:package": "node scripts/check-package.mjs"
   },
   "devDependencies": {
-    "@atalvik/core": "workspace:*",
+    "@periscat/core": "workspace:*",
     "@playwright/test": "^1.66.1",
     "@size-limit/file": "^14.3.0",
     "@types/node": "^26.6.12",

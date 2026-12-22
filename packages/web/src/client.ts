@@ -7,10 +7,10 @@ import {
   normalizePath,
   sendBatch,
   splitBatches,
-  type AtalvikEvent,
+  type PeriscatEvent,
   type Props,
   type Transport,
-} from '@atalvik/core'
+} from '@periscat/core'
 import { SDK } from './sdk.ts'
 import { createIdentity, type Site } from './identity.ts'
 
@@ -24,7 +24,7 @@ export interface WebOptions {
   autoPageViews?: boolean
   routePattern?: () => string | undefined
 }
-export interface AtalvikWeb {
+export interface PeriscatWeb {
   identify(userId: string): void
   setAccount(accountId: string, accountName?: string): void
   track(name: string, props?: Props): void
@@ -43,7 +43,7 @@ export interface ClientEnv {
   sleep: (ms: number) => Promise<void>
   setTimer: (fn: () => void, ms: number) => () => void
 }
-export type Client = AtalvikWeb & { flushOnExit(): void; revive(): void }
+export type Client = PeriscatWeb & { flushOnExit(): void; revive(): void }
 
 export const NOOP: Client = {
   identify() {},
@@ -66,7 +66,7 @@ const BATCH_MAX = 50
 
 // user/acct: epochs (bumped by reset / account change) the event was queued in
 interface Entry {
-  e: AtalvikEvent
+  e: PeriscatEvent
   user: number
   acct: number
 }
@@ -83,11 +83,11 @@ export function createClient(options: WebOptions, env: ClientEnv): Client {
 }
 
 function build(o: WebOptions, env: ClientEnv): Client {
-  const warn = (msg: string) => o.debug && console.warn(`[atalvik] ${msg}`)
+  const warn = (msg: string) => o.debug && console.warn(`[periscat] ${msg}`)
   const site: Site = o.site === 'app' ? 'app' : 'public'
   const key = o.key
-  if (typeof key !== 'string' || !key.startsWith('atk_pub_')) {
-    warn(typeof key === 'string' && key.startsWith('atk_sec_') ? 'secret keys must not be used in the browser' : 'missing or invalid key')
+  if (typeof key !== 'string' || !key.startsWith('psc_pub_')) {
+    warn(typeof key === 'string' && key.startsWith('psc_sec_') ? 'secret keys must not be used in the browser' : 'missing or invalid key')
     return NOOP
   }
   if (site === 'public' && env.privacySignal) {
@@ -116,7 +116,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
   let userId: string | undefined
   let accountId: string | undefined
   let accountName: string | undefined
-  let carrier: { e: AtalvikEvent; n: string } | undefined
+  let carrier: { e: PeriscatEvent; n: string } | undefined
   let userEpoch = 0
   let acctEpoch = 0
   let outstanding = 0 // keepalive bytes of exit requests not yet settled
@@ -135,14 +135,14 @@ function build(o: WebOptions, env: ClientEnv): Client {
   }
 
   // the account name rides on the first event that gets the account id; if a withdrawal discards it, it is pending again
-  const carry = (e: AtalvikEvent) => {
+  const carry = (e: PeriscatEvent) => {
     if (!accountName) return
     e.accountName = accountName
     carrier = { e, n: accountName }
     accountName = undefined
   }
-  const make = (name: string, sessionId: string, path: string, props?: Props): AtalvikEvent => {
-    const e: AtalvikEvent = { id: env.uuid(), name, ts: new Date(env.now()).toISOString(), actor: 'user', sessionId, path }
+  const make = (name: string, sessionId: string, path: string, props?: Props): PeriscatEvent => {
+    const e: PeriscatEvent = { id: env.uuid(), name, ts: new Date(env.now()).toISOString(), actor: 'user', sessionId, path }
     if (userId) e.userId = userId
     else Object.assign(e, identity.current())
     if (accountId) e.accountId = accountId
@@ -186,7 +186,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
       else if (queue.length) arm()
     }))
   }
-  const enqueue = (...events: AtalvikEvent[]) => {
+  const enqueue = (...events: PeriscatEvent[]) => {
     for (const e of events) queue.push({ e, user: userEpoch, acct: acctEpoch })
     if (queue.length > QUEUE_MAX) queue.splice(0, queue.length - QUEUE_MAX)
     if (queue.length >= SEND_AT) void send()

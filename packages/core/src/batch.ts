@@ -1,12 +1,12 @@
-import type { AtalvikEvent } from './types.ts'
+import type { PeriscatEvent } from './types.ts'
 
 const ENVELOPE_BYTES = 512
 
-export function splitBatches(events: AtalvikEvent[], maxBytes: number, maxEvents = 50): AtalvikEvent[][] {
+export function splitBatches(events: PeriscatEvent[], maxBytes: number, maxEvents = 50): PeriscatEvent[][] {
   const enc = new TextEncoder()
   const limit = maxBytes - ENVELOPE_BYTES
-  const groups: AtalvikEvent[][] = []
-  let group: AtalvikEvent[] = []
+  const groups: PeriscatEvent[][] = []
+  let group: PeriscatEvent[] = []
   let bytes = 0
   for (const e of events) {
     const size = enc.encode(JSON.stringify(e)).length

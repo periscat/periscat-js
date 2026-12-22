@@ -44,10 +44,10 @@ describe('createIdentity', () => {
     expect(storage.data.size).toBe(0)
   })
 
-  it('public without consent removes leftover atalvik keys', () => {
+  it('public without consent removes leftover periscat keys', () => {
     const { make, storage } = setup()
-    storage.setItem('atalvik_anon', 'old')
-    storage.setItem('atalvik_session', '{"id":"s","last":1}')
+    storage.setItem('periscat_anon', 'old')
+    storage.setItem('periscat_session', '{"id":"s","last":1}')
     storage.setItem('other', 'x')
     make()
     expect([...storage.data.keys()]).toEqual(['other'])
@@ -83,7 +83,7 @@ describe('createIdentity', () => {
     const before = id.current().anonymousId
     id.setConsent(false)
     expect(id.current()).toEqual({ anonymousId: before, idMode: 'stored' })
-    expect(storage.getItem('atalvik_anon')).toBe(before)
+    expect(storage.getItem('periscat_anon')).toBe(before)
   })
 
   it('setConsent(true) keeps the in-memory id and persists it', () => {
@@ -93,14 +93,14 @@ describe('createIdentity', () => {
     const anon = id.current().anonymousId
     id.setConsent(true)
     expect(id.current()).toEqual({ anonymousId: anon, idMode: 'stored' })
-    expect(storage.getItem('atalvik_anon')).toBe(anon)
-    expect(JSON.parse(storage.getItem('atalvik_session')!).id).toBe(session)
+    expect(storage.getItem('periscat_anon')).toBe(anon)
+    expect(JSON.parse(storage.getItem('periscat_session')!).id).toBe(session)
   })
 
   it('setConsent(true) lets an existing stored id win', () => {
     const { make, storage } = setup()
     const id = make()
-    storage.setItem('atalvik_anon', 'stored-id')
+    storage.setItem('periscat_anon', 'stored-id')
     id.setConsent(true)
     expect(id.current().anonymousId).toBe('stored-id')
   })
@@ -159,7 +159,7 @@ describe('createIdentity', () => {
 
   it('a last in the future starts a new session', () => {
     const { make, storage, clock } = setup({ consent: true })
-    storage.setItem('atalvik_session', JSON.stringify({ id: 'future', last: clock.t() + 10 * MIN }))
+    storage.setItem('periscat_session', JSON.stringify({ id: 'future', last: clock.t() + 10 * MIN }))
     const s = make().touchSession()
     expect(s.isNew).toBe(true)
     expect(s.sessionId).not.toBe('future')
@@ -237,23 +237,23 @@ describe('createIdentity', () => {
     ['non finite last', '{"id":"s","last":null}'],
   ])('corrupt session (%s) starts a new one', (_n, raw) => {
     const { make, storage } = setup({ consent: true })
-    storage.setItem('atalvik_session', raw)
+    storage.setItem('periscat_session', raw)
     const s = make().touchSession()
     expect(s.isNew).toBe(true)
-    expect(JSON.parse(storage.getItem('atalvik_session')!).id).toBe(s.sessionId)
+    expect(JSON.parse(storage.getItem('periscat_session')!).id).toBe(s.sessionId)
   })
 
   it.each(['', 'a@b.co', 'x'.repeat(129)])('invalid stored anonymous id %j is replaced', (raw) => {
     const { make, storage } = setup({ consent: true })
-    storage.setItem('atalvik_anon', raw)
+    storage.setItem('periscat_anon', raw)
     const id = make()
     expect(id.current().anonymousId).not.toBe(raw)
-    expect(storage.getItem('atalvik_anon')).toBe(id.current().anonymousId)
+    expect(storage.getItem('periscat_anon')).toBe(id.current().anonymousId)
   })
 
   it('a stale stored session with a failing setItem keeps one id across calls', () => {
     const { make, storage, clock } = setup({ consent: true })
-    storage.setItem('atalvik_session', JSON.stringify({ id: 'old', last: clock.t() - 60 * MIN }))
+    storage.setItem('periscat_session', JSON.stringify({ id: 'old', last: clock.t() - 60 * MIN }))
     storage.setItem = () => {
       throw new Error('full')
     }
@@ -293,7 +293,7 @@ describe('createIdentity', () => {
     const { make, storage, clock } = setup()
     const id = make()
     id.touchSession()
-    storage.setItem('atalvik_session', JSON.stringify({ id: 'tab-b', last: clock.t() }))
+    storage.setItem('periscat_session', JSON.stringify({ id: 'tab-b', last: clock.t() }))
     id.setConsent(true)
     expect(id.touchSession()).toEqual({ sessionId: 'tab-b', isNew: false })
   })
@@ -305,14 +305,14 @@ describe('createIdentity', () => {
     const { make, storage, clock } = setup()
     const id = make()
     const mine = id.touchSession().sessionId
-    storage.setItem('atalvik_session', JSON.stringify({ id: 'tab-b', last: clock.t() + delta }))
+    storage.setItem('periscat_session', JSON.stringify({ id: 'tab-b', last: clock.t() + delta }))
     id.setConsent(true)
-    expect(JSON.parse(storage.getItem('atalvik_session')!).id).toBe(mine)
+    expect(JSON.parse(storage.getItem('periscat_session')!).id).toBe(mine)
   })
 
   it('a valid stored id with a failing setItem is still stored', () => {
     const { make, storage } = setup({ site: 'app' })
-    storage.setItem('atalvik_anon', 'kept')
+    storage.setItem('periscat_anon', 'kept')
     storage.setItem = () => {
       throw new Error('full')
     }
@@ -323,8 +323,8 @@ describe('createIdentity', () => {
     const SPIED = ['getItem', 'setItem', 'removeItem'] as const
     it('public with consent omitted neither reads, writes nor deletes', () => {
       const { make, storage } = setup({ consent: undefined })
-      storage.setItem('atalvik_anon', 'old')
-      storage.setItem('atalvik_session', '{"id":"s","last":1000000}')
+      storage.setItem('periscat_anon', 'old')
+      storage.setItem('periscat_session', '{"id":"s","last":1000000}')
       const spies = SPIED.map((k) => vi.spyOn(storage, k))
       const id = make()
       id.touchSession()
@@ -333,20 +333,20 @@ describe('createIdentity', () => {
       expect(id.current().idMode).toBe('memory')
       expect(id.current().anonymousId).not.toBe('old')
       for (const s of spies) expect(s).not.toHaveBeenCalled()
-      expect(storage.data.get('atalvik_anon')).toBe('old')
+      expect(storage.data.get('periscat_anon')).toBe('old')
     })
 
     it('an explicit false still deletes the keys at creation', () => {
       const { make, storage } = setup({ consent: false })
-      storage.setItem('atalvik_anon', 'old')
+      storage.setItem('periscat_anon', 'old')
       make()
       expect(storage.data.size).toBe(0)
     })
 
     it('setConsent(false) deletes the keys even when consent was unknown', () => {
       const { make, storage } = setup({ consent: undefined })
-      storage.setItem('atalvik_anon', 'old')
-      storage.setItem('atalvik_session', '{"id":"s","last":1000000}')
+      storage.setItem('periscat_anon', 'old')
+      storage.setItem('periscat_session', '{"id":"s","last":1000000}')
       const id = make()
       id.setConsent(false)
       expect(storage.data.size).toBe(0)
@@ -365,7 +365,7 @@ describe('createIdentity', () => {
       expect(b.current().anonymousId).toBe(a.current().anonymousId)
       expect(b.touchSession().isNew).toBe(false)
       expect(b.touchSession().sessionId).toBe(a.touchSession().sessionId)
-      expect(storage.getItem('atalvik_anon')).toBe(a.current().anonymousId)
+      expect(storage.getItem('periscat_anon')).toBe(a.current().anonymousId)
     })
   })
 
@@ -402,11 +402,11 @@ describe('createIdentity', () => {
       const { a, b, storage } = tabs({ site: 'app' })
       const s = b.touchSession().sessionId
       const old = b.current().anonymousId
-      storage.removeItem('atalvik_anon')
+      storage.removeItem('periscat_anon')
       expect(a.sync()).toBe(undefined)
       expect(b.sync()).toBe(undefined)
       expect(b.current().anonymousId).not.toBe(old)
-      expect(storage.getItem('atalvik_anon')).toBe(b.current().anonymousId)
+      expect(storage.getItem('periscat_anon')).toBe(b.current().anonymousId)
       expect(b.touchSession().sessionId).not.toBe(s)
     })
 
@@ -415,7 +415,7 @@ describe('createIdentity', () => {
       const s1 = a.touchSession().sessionId
       b.touchSession()
       a.reset()
-      expect(storage.getItem('atalvik_anon')).toBe(a.current().anonymousId)
+      expect(storage.getItem('periscat_anon')).toBe(a.current().anonymousId)
       b.sync()
       expect(b.current().anonymousId).toBe(a.current().anonymousId)
       const sb = b.touchSession().sessionId
@@ -424,14 +424,14 @@ describe('createIdentity', () => {
       reloaded.sync()
       expect(reloaded.current().anonymousId).toBe(a.current().anonymousId)
       expect(reloaded.touchSession().sessionId).not.toBe(s1)
-      expect(JSON.parse(storage.getItem('atalvik_session')!).id).not.toBe(s1)
+      expect(JSON.parse(storage.getItem('periscat_session')!).id).not.toBe(s1)
     })
 
     it('a different id is adopted with the stored session', () => {
       const { b, storage, clock } = tabs({ site: 'app' })
       b.touchSession()
-      storage.setItem('atalvik_anon', 'other')
-      storage.setItem('atalvik_session', JSON.stringify({ id: 'theirs', last: clock.t() }))
+      storage.setItem('periscat_anon', 'other')
+      storage.setItem('periscat_session', JSON.stringify({ id: 'theirs', last: clock.t() }))
       b.sync()
       expect(b.current().anonymousId).toBe('other')
       expect(b.touchSession()).toEqual({ sessionId: 'theirs', isNew: false })

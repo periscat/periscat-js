@@ -1,8 +1,8 @@
-import { normalizeHost } from '@atalvik/core'
-import { createClient, isDisabled, NOOP, type AtalvikWeb, type Client, type ClientEnv, type WebOptions } from './client.ts'
+import { normalizeHost } from '@periscat/core'
+import { createClient, isDisabled, NOOP, type PeriscatWeb, type Client, type ClientEnv, type WebOptions } from './client.ts'
 
-export type { Props } from '@atalvik/core'
-export type { AtalvikWeb, WebOptions }
+export type { Props } from '@periscat/core'
+export type { PeriscatWeb, WebOptions }
 
 const instances = new Map<string, { client: Client; options: WebOptions }>()
 const SETTINGS = ['site', 'consent', 'appVersion', 'autoPageViews', 'routePattern'] as const
@@ -38,7 +38,7 @@ function browserEnv(w: Window): ClientEnv | undefined {
   }
 }
 
-export function createAtalvik(options: WebOptions): AtalvikWeb {
+export function createPeriscat(options: WebOptions): PeriscatWeb {
   try {
     const w = typeof window === 'undefined' ? undefined : window
     const env = w && browserEnv(w)
@@ -47,7 +47,7 @@ export function createAtalvik(options: WebOptions): AtalvikWeb {
     const known = instances.get(id)
     if (known) {
       if (options.debug === true && SETTINGS.some((k) => (k === 'site' ? known.options.site === 'app' !== (options.site === 'app') : known.options[k] !== options[k])))
-        console.warn('[atalvik] createAtalvik was called again with the same key and host but other options; the first client is kept and the new options are ignored')
+        console.warn('[periscat] createPeriscat was called again with the same key and host but other options; the first client is kept and the new options are ignored')
       return known.client
     }
     const client = createClient(options, env)

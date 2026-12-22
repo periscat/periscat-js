@@ -7,18 +7,18 @@ import {
   sendBatch,
   splitBatches,
   type Actor,
-  type AtalvikEvent,
+  type PeriscatEvent,
   type Props,
   type SendResult,
   type Transport,
-} from '@atalvik/core'
+} from '@periscat/core'
 
 export type { Actor, Props, SendResult }
 
 export interface NodeOptions {
-  /** Secret key, starts with `atk_sec_`. Without it the client does nothing. */
+  /** Secret key, starts with `psc_sec_`. Without it the client does nothing. */
   key?: string | undefined
-  /** Destination host, default `https://in.atalvik.com`. */
+  /** Destination host, default `https://in.periscat.com`. */
   host?: string | undefined
   appVersion?: string | undefined
   /** Print warnings to the console. Never includes the key, ids or event data. */
@@ -39,7 +39,7 @@ export interface ServerEvent {
   id?: string
 }
 
-export interface AtalvikNode {
+export interface PeriscatNode {
   track(event: ServerEvent): void
   /** Sends what is queued. Never rejects; failed events are dropped and counted in `failed`. */
   flush(): Promise<SendResult>
@@ -52,7 +52,7 @@ const QUEUE_MAX = 1000
 const BATCH_BYTES = 200_000
 const BATCH_EVENTS = 50
 const TIMEOUT_MS = 2000
-const SHORT_MS = 500 // single attempt while Atalvik looks down
+const SHORT_MS = 500 // single attempt while Periscat looks down
 const SHORT_WINDOW_MS = 30_000
 const RETRY_WAIT_MS = 200
 const MAX_TIMER_MS = 2_147_483_647
@@ -66,7 +66,7 @@ const read = (obj: object, key: string): unknown => {
   }
 }
 
-export function createAtalvik(options: NodeOptions): AtalvikNode {
+export function createPeriscat(options: NodeOptions): PeriscatNode {
   try {
     return build(options)
   } catch {
@@ -74,18 +74,18 @@ export function createAtalvik(options: NodeOptions): AtalvikNode {
   }
 }
 
-function build(options: NodeOptions): AtalvikNode {
+function build(options: NodeOptions): PeriscatNode {
   const opt = (k: keyof NodeOptions) => (options && typeof options === 'object' ? read(options, k) : undefined)
   const debug = opt('debug') === true
   const warn = (msg: string) => {
     if (!debug) return
     try {
-      console.warn(`[atalvik] ${msg}`)
+      console.warn(`[periscat] ${msg}`)
     } catch {}
   }
   const key = opt('key')
-  if (typeof key !== 'string' || !key.startsWith('atk_sec_')) {
-    warn(typeof key === 'string' && key.startsWith('atk_pub_') ? 'public keys must not be used on the server' : 'missing or invalid key')
+  if (typeof key !== 'string' || !key.startsWith('psc_sec_')) {
+    warn(typeof key === 'string' && key.startsWith('psc_pub_') ? 'public keys must not be used on the server' : 'missing or invalid key')
     return { track() {}, flush: () => Promise.resolve({ ...NONE }) }
   }
   const appVersion = opt('appVersion')
@@ -95,19 +95,19 @@ function build(options: NodeOptions): AtalvikNode {
     url: normalizeHost(opt('host')) + '/v1/events',
     key,
     mode: 'secret',
-    sdk: { name: '@atalvik/node', version: __SDK_VERSION__ },
+    sdk: { name: '@periscat/node', version: __SDK_VERSION__ },
     fetch: (input, init) => globalThis.fetch(input, init),
     sleep: () => new Promise((resolve) => setTimeout(resolve, RETRY_WAIT_MS)), // the single retry waits a fixed time
     now: () => new Date(),
     timeoutMs: typeof timeout === 'number' && timeout > 0 ? Math.min(timeout, MAX_TIMER_MS) : TIMEOUT_MS,
   }
 
-  let queue: AtalvikEvent[] = []
+  let queue: PeriscatEvent[] = []
   let shortUntil = 0 // after a flush with failures, flushes make one short attempt until this time
   let overflowed = false // the overflow warning is printed once per fill
   const inProgress = new Set<Promise<unknown>>()
 
-  const make = (ev: object): AtalvikEvent | undefined => {
+  const make = (ev: object): PeriscatEvent | undefined => {
     const name = read(ev, 'name')
     if (!isValidName(name) || RESERVED.includes(name)) return undefined
     let ts = new Date()
@@ -117,7 +117,7 @@ function build(options: NodeOptions): AtalvikNode {
     } catch {}
     const given = cleanId(read(ev, 'id'))
     if (!given && read(ev, 'id') !== undefined) warn('invalid id replaced')
-    const e: AtalvikEvent = {
+    const e: PeriscatEvent = {
       id: given ?? crypto.randomUUID(),
       name,
       ts: ts.toISOString(),
@@ -140,7 +140,7 @@ function build(options: NodeOptions): AtalvikNode {
   }
 
   // splitBatches drops what it cannot measure; if it throws, keep what can be batched
-  const plan = (events: AtalvikEvent[]): AtalvikEvent[][] => {
+  const plan = (events: PeriscatEvent[]): PeriscatEvent[][] => {
     try {
       return splitBatches(events, BATCH_BYTES, BATCH_EVENTS)
     } catch {
@@ -160,7 +160,7 @@ function build(options: NodeOptions): AtalvikNode {
     }
   }
 
-  const deliver = async (events: AtalvikEvent[]): Promise<SendResult> => {
+  const deliver = async (events: PeriscatEvent[]): Promise<SendResult> => {
     const batches = plan(events)
     const short = Date.now() < shortUntil
     const budget = short ? Math.min(SHORT_MS, transport.timeoutMs) : transport.timeoutMs

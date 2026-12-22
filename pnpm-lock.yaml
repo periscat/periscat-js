@@ -8,7 +8,7 @@ importers:
 
   .:
     devDependencies:
-      '@atalvik/core':
+      '@periscat/core':
         specifier: workspace:*
         version: link:packages/core
       '@playwright/test':

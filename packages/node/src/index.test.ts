@@ -4,9 +4,9 @@ import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createAtalvik, type AtalvikNode, type NodeOptions, type ServerEvent } from './index.ts'
+import { createPeriscat, type PeriscatNode, type NodeOptions, type ServerEvent } from './index.ts'
 
-const KEY = 'atk_sec_test'
+const KEY = 'psc_sec_test'
 const ZERO = { accepted: 0, rejected: 0, failed: 0 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -54,17 +54,17 @@ async function serve(handler: Handler = accept) {
   return { host, hits, events }
 }
 
-const make = (host: string, over: Partial<NodeOptions> = {}): AtalvikNode => createAtalvik({ key: KEY, host, ...over })
+const make = (host: string, over: Partial<NodeOptions> = {}): PeriscatNode => createPeriscat({ key: KEY, host, ...over })
 
 describe('without a usable key', () => {
   it.each([
     ['missing', undefined],
-    ['public key', 'atk_pub_test'],
+    ['public key', 'psc_pub_test'],
     ['empty', ''],
     ['not a string', 42],
   ])('%s: flush resolves zeros and opens no connection', async (_n, key) => {
     const s = await serve()
-    const node = createAtalvik({ key, host: s.host } as unknown as NodeOptions)
+    const node = createPeriscat({ key, host: s.host } as unknown as NodeOptions)
     node.track({ name: 'signed_up' })
     expect(await node.flush()).toEqual(ZERO)
     expect(s.hits).toHaveLength(0)
@@ -73,7 +73,7 @@ describe('without a usable key', () => {
   it.each([null, undefined, 'x', 7, [], { get key(): string { throw new Error('boom') } }])(
     'tolerates hostile options %#',
     async (opts) => {
-      const node = createAtalvik(opts as unknown as NodeOptions)
+      const node = createPeriscat(opts as unknown as NodeOptions)
       node.track({ name: 'signed_up' })
       expect(await node.flush()).toEqual(ZERO)
     },
@@ -385,7 +385,7 @@ describe('wire format', () => {
     const node = make(s.host)
     node.track({ name: 'a_b' })
     await node.flush()
-    expect(s.hits[0]!.body.sdk).toEqual({ name: '@atalvik/node', version: pkg.version })
+    expect(s.hits[0]!.body.sdk).toEqual({ name: '@periscat/node', version: pkg.version })
   })
 })
 
@@ -478,7 +478,7 @@ describe('failures', () => {
         init.signal!.addEventListener('abort', () => (aborts.push(Date.now() - t0), rej(new Error('aborted'))))
       }),
     )
-    const node = createAtalvik({ key: KEY })
+    const node = createPeriscat({ key: KEY })
     const one = async () => {
       node.track({ name: 'a_b' })
       const p = node.flush()
@@ -542,7 +542,7 @@ describe('timers and global fetch', () => {
       calls.push(url)
       return new Response(JSON.stringify({ accepted: 1, rejected: [] }), { status: 202 })
     })
-    const node = createAtalvik({ key: KEY, host: 'https://example.test/' })
+    const node = createPeriscat({ key: KEY, host: 'https://example.test/' })
     node.track({ name: 'a_b' })
     expect(vi.getTimerCount()).toBe(0)
     expect(await node.flush()).toEqual({ accepted: 1, rejected: 0, failed: 0 })
@@ -553,7 +553,7 @@ describe('timers and global fetch', () => {
   it('has no timer left after a failed flush with its retry', async () => {
     vi.useFakeTimers()
     vi.stubGlobal('fetch', async () => new Response('', { status: 500 }))
-    const node = createAtalvik({ key: KEY })
+    const node = createPeriscat({ key: KEY })
     node.track({ name: 'a_b' })
     const p = node.flush()
     await vi.advanceTimersByTimeAsync(200)
@@ -561,13 +561,13 @@ describe('timers and global fetch', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  it('uses https://in.atalvik.com as the default host', async () => {
+  it('uses https://in.periscat.com as the default host', async () => {
     const calls: string[] = []
     vi.stubGlobal('fetch', async (url: string) => (calls.push(url), new Response('{}', { status: 202 })))
-    const node = createAtalvik({ key: KEY })
+    const node = createPeriscat({ key: KEY })
     node.track({ name: 'a_b' })
     await node.flush()
-    expect(calls).toEqual(['https://in.atalvik.com/v1/events'])
+    expect(calls).toEqual(['https://in.periscat.com/v1/events'])
   })
 })
 
@@ -578,7 +578,7 @@ describe('debug', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     const log = vi.spyOn(console, 'log').mockImplementation(() => {})
     const s = await serve((_h, res) => (res.writeHead(500), res.end()))
-    for (const node of [createAtalvik({ key: 'nope' }), make(s.host)]) {
+    for (const node of [createPeriscat({ key: 'nope' }), make(s.host)]) {
       node.track({ name: 'a_b' })
       node.track(null as never)
       await node.flush()
@@ -600,7 +600,7 @@ describe('debug', () => {
 
   it('warns without the key, ids or event data', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    createAtalvik({ key: 'atk_pub_leak123', debug: true })
+    createPeriscat({ key: 'psc_pub_leak123', debug: true })
     const s = await serve((_h, res) => (res.writeHead(500), res.end()))
     const node = make(s.host, { debug: true })
     node.track({ name: 'secret_event', id: 'secret-id', userId: 'secret-user', props: { v: 'secret-prop' } })
@@ -615,7 +615,7 @@ describe('debug', () => {
 })
 
 describe('queue overflow warning', () => {
-  const fill = (node: AtalvikNode, n: number) => {
+  const fill = (node: PeriscatNode, n: number) => {
     for (let i = 0; i < n; i++) node.track({ name: 'a_b', id: `secret-${i}`, userId: 'secret-user', props: { v: 'secret-prop' } })
   }
 
@@ -662,24 +662,24 @@ describe('process lifetime', () => {
   }
 
   it('exits by itself when flush is never called', async () => {
-    const r = await run(`import { createAtalvik } from ${JSON.stringify(src)}
-const n = createAtalvik({ key: 'atk_sec_test', host: 'http://127.0.0.1:1' })
+    const r = await run(`import { createPeriscat } from ${JSON.stringify(src)}
+const n = createPeriscat({ key: 'psc_sec_test', host: 'http://127.0.0.1:1' })
 n.track({ name: 'a_b' }); console.log('tracked')`)
     expectRun(r, 'tracked\n')
   }, 12_000)
 
   it('exits by itself after a flush that retried against a failing server', async () => {
     const s = await serve((_h, res) => (res.writeHead(500), res.end()))
-    const r = await run(`import { createAtalvik } from ${JSON.stringify(src)}
-const n = createAtalvik({ key: 'atk_sec_test', host: ${JSON.stringify(s.host)} })
+    const r = await run(`import { createPeriscat } from ${JSON.stringify(src)}
+const n = createPeriscat({ key: 'psc_sec_test', host: ${JSON.stringify(s.host)} })
 n.track({ name: 'a_b' }); console.log(JSON.stringify(await n.flush()))`)
     expectRun(r, '{"accepted":0,"rejected":0,"failed":1}\n')
   }, 12_000)
 
   it('exits by itself after a flush against a server that never answers', async () => {
     const s = await serve(() => {})
-    const r = await run(`import { createAtalvik } from ${JSON.stringify(src)}
-const n = createAtalvik({ key: 'atk_sec_test', host: ${JSON.stringify(s.host)}, timeoutMs: 300 })
+    const r = await run(`import { createPeriscat } from ${JSON.stringify(src)}
+const n = createPeriscat({ key: 'psc_sec_test', host: ${JSON.stringify(s.host)}, timeoutMs: 300 })
 n.track({ name: 'a_b' }); console.log(JSON.stringify(await n.flush()))`)
     expectRun(r, '{"accepted":0,"rejected":0,"failed":1}\n')
   }, 12_000)

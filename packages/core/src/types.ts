@@ -3,7 +3,7 @@ export type Props = Record<string, PropValue>
 export type Actor = 'user' | 'system'
 export type IdMode = 'stored' | 'memory'
 
-export interface AtalvikEvent {
+export interface PeriscatEvent {
   id: string
   name: string
   ts: string
@@ -24,7 +24,7 @@ export interface Batch {
   key?: string
   sdk: { name: string; version: string }
   sentAt: string
-  events: AtalvikEvent[]
+  events: PeriscatEvent[]
 }
 
 export interface SendResult {

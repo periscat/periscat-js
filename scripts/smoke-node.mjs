@@ -1,4 +1,4 @@
-// Runs the built @atalvik/node (ESM and CJS) against a local server. CI runs it on Node 20, the oldest supported.
+// Runs the built @periscat/node (ESM and CJS) against a local server. CI runs it on Node 20, the oldest supported.
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
@@ -25,12 +25,12 @@ const host = `http://127.0.0.1:${server.address().port}`
 try {
   for (const [label, lib] of [['esm', esm], ['cjs', cjs]]) {
     requests.length = 0
-    const atalvik = lib.createAtalvik({ key: 'atk_sec_smoke', host })
-    atalvik.track({ name: 'smoke_checked', userId: 'usr_1', props: { runtime: process.version } })
-    assert.deepEqual(await atalvik.flush(), { accepted: 1, rejected: 0, failed: 0 }, label)
+    const periscat = lib.createPeriscat({ key: 'psc_sec_smoke', host })
+    periscat.track({ name: 'smoke_checked', userId: 'usr_1', props: { runtime: process.version } })
+    assert.deepEqual(await periscat.flush(), { accepted: 1, rejected: 0, failed: 0 }, label)
     assert.equal(requests.length, 1, label)
     assert.equal(requests[0].url, '/v1/events', label)
-    assert.equal(requests[0].auth, 'Bearer atk_sec_smoke', label)
+    assert.equal(requests[0].auth, 'Bearer psc_sec_smoke', label)
     assert.equal(requests[0].body.events[0].name, 'smoke_checked', label)
   }
   console.log(`smoke-node: ok on ${process.version}`)

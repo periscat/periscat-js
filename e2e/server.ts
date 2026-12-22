@@ -27,7 +27,7 @@ const read = (req: IncomingMessage) =>
 
 const page = createServer((req, res) => {
   const path = (req.url ?? '/').split('?')[0]
-  if (path === '/atalvik.js') return text(res, 200, readFileSync(here('../packages/web/dist/index.js')), 'text/javascript')
+  if (path === '/periscat.js') return text(res, 200, readFileSync(here('../packages/web/dist/index.js')), 'text/javascript')
   text(res, 200, readFileSync(here('./page.html')), 'text/html')
 })
 

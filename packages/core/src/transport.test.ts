@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
 import { sendBatch, type Transport } from './transport.ts'
-import type { AtalvikEvent } from './types.ts'
+import type { PeriscatEvent } from './types.ts'
 
-const events: AtalvikEvent[] = [
+const events: PeriscatEvent[] = [
   { id: 'a', name: 'one', ts: '2026-01-01T00:00:00.000Z', actor: 'user' },
   { id: 'b', name: 'two', ts: '2026-01-01T00:00:01.000Z', actor: 'user' },
 ]
@@ -16,12 +16,12 @@ function make(fetchImpl: (...a: any[]) => any, over: Partial<Transport> = {}) {
   let tick = 0
   const t: Transport = {
     url: 'https://example.test/v1/events',
-    key: 'atk_pub_test',
+    key: 'psc_pub_test',
     mode: 'public',
     fetch: fetch as unknown as typeof globalThis.fetch,
     sleep: async (ms) => void sleeps.push(ms),
     now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, tick++)),
-    sdk: { name: '@atalvik/web', version: '9.9.9' },
+    sdk: { name: '@periscat/web', version: '9.9.9' },
     timeoutMs: 1000,
     ...over,
   }
@@ -42,7 +42,7 @@ describe('sendBatch', () => {
     expect(init.keepalive).toBeUndefined()
     const body = JSON.parse(init.body)
     expect(body.v).toBe(1)
-    expect(body.key).toBe('atk_pub_test')
+    expect(body.key).toBe('psc_pub_test')
     expect(body.events).toEqual(events)
     expect(typeof body.sentAt).toBe('string')
   })
@@ -54,7 +54,7 @@ describe('sendBatch', () => {
   })
 
   it('does not set a referrer policy in secret mode', async () => {
-    const { t, fetch } = make(async () => reply(202, {}), { mode: 'secret', key: 'atk_sec_test' })
+    const { t, fetch } = make(async () => reply(202, {}), { mode: 'secret', key: 'psc_sec_test' })
     await sendBatch(t, events)
     expect('referrerPolicy' in fetch.mock.calls[0]![1]).toBe(false)
   })
@@ -76,12 +76,12 @@ describe('sendBatch', () => {
   it('sends secret mode as json with bearer and no key in the body', async () => {
     const { t, fetch } = make(async () => reply(202, { accepted: 2, rejected: [] }), {
       mode: 'secret',
-      key: 'atk_sec_test',
+      key: 'psc_sec_test',
     })
     await sendBatch(t, events)
     const init = fetch.mock.calls[0]![1]
     expect(init.headers['Content-Type']).toBe('application/json')
-    expect(init.headers.Authorization).toBe('Bearer atk_sec_test')
+    expect(init.headers.Authorization).toBe('Bearer psc_sec_test')
     expect('key' in JSON.parse(init.body)).toBe(false)
   })
 
@@ -115,7 +115,7 @@ describe('sendBatch', () => {
     expect(sleeps).toEqual([1000, 4000, 16000])
     const sentAts = [0, 1, 2, 3].map((i) => bodyOf(fetch, i).sentAt)
     expect(new Set(sentAts).size).toBe(4)
-    for (let i = 0; i < 4; i++) expect(bodyOf(fetch, i).events.map((e: AtalvikEvent) => e.id)).toEqual(['a', 'b'])
+    for (let i = 0; i < 4; i++) expect(bodyOf(fetch, i).events.map((e: PeriscatEvent) => e.id)).toEqual(['a', 'b'])
   })
 
   it('retries network errors then succeeds', async () => {
@@ -194,7 +194,7 @@ describe('sendBatch', () => {
 
   it('resolves failed when serialization throws', async () => {
     const { t, fetch } = make(async () => reply(202))
-    const bad = [{ ...events[0]!, props: { n: 1n } }] as unknown as AtalvikEvent[]
+    const bad = [{ ...events[0]!, props: { n: 1n } }] as unknown as PeriscatEvent[]
     expect(await sendBatch(t, bad)).toEqual({ accepted: 0, rejected: 0, failed: 1 })
     expect(fetch).not.toHaveBeenCalled()
   })
@@ -307,10 +307,10 @@ describe('sendBatch', () => {
 
   it('names the SDK in every request, in both modes, inside the 512 envelope bytes', async () => {
     for (const mode of ['public', 'secret'] as const) {
-      const { t, fetch } = make(async () => reply(202, {}), { mode, key: 'atk_pub_' + 'x'.repeat(64) })
+      const { t, fetch } = make(async () => reply(202, {}), { mode, key: 'psc_pub_' + 'x'.repeat(64) })
       await sendBatch(t, events)
       const body = JSON.parse(fetch.mock.calls[0]![1].body)
-      expect(body.sdk).toEqual({ name: '@atalvik/web', version: '9.9.9' })
+      expect(body.sdk).toEqual({ name: '@periscat/web', version: '9.9.9' })
       const envelope = new TextEncoder().encode(JSON.stringify({ ...body, events: [] })).length
       expect(envelope).toBeLessThan(512)
     }

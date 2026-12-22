@@ -1,23 +1,23 @@
-# Atalvik for JavaScript
+# Periscat for JavaScript
 
 [Español](README.md)
 
-> **Pre-release (0.1.0).** The Atalvik service is not open to the public yet. Sending events requires a key, and there is no public sign-up to get one for now. Without a key, the packages do nothing.
+> **Pre-release (0.1.0).** The Periscat service is not open to the public yet. Sending events requires a key, and there is no public sign-up to get one for now. Without a key, the packages do nothing.
 
-Two small packages that send usage events to Atalvik: which screens and features the people using your product actually use.
+Two small packages that send usage events to Periscat: which screens and features the people using your product actually use.
 
 | Package | Where it runs | Requirements |
 | --- | --- | --- |
-| `@atalvik/web` | Browser | A browser with `fetch` and `crypto.randomUUID`, which exists only in secure contexts (HTTPS or `localhost`). Under 5 KB gzipped. |
-| `@atalvik/node` | Servers, Lambda functions | Node.js 20 or later. |
+| `@periscat/web` | Browser | A browser with `fetch` and `crypto.randomUUID`, which exists only in secure contexts (HTTPS or `localhost`). Under 5 KB gzipped. |
+| `@periscat/node` | Servers, Lambda functions | Node.js 20 or later. |
 
 Neither has runtime dependencies or install scripts. Both ship TypeScript types and are published for ESM and CommonJS.
 
 ## Installation
 
 ```sh
-npm install @atalvik/web
-npm install @atalvik/node
+npm install @periscat/web
+npm install @periscat/node
 ```
 
 Install only the one you need. `pnpm add` and `yarn add` work too.
@@ -26,10 +26,10 @@ Install only the one you need. `pnpm add` and `yarn add` work too.
 
 | Key | Starts with | Where it goes |
 | --- | --- | --- |
-| Public | `atk_pub_` | In the browser. Anyone who opens your page can see it; it is meant only for sending events. |
-| Secret | `atk_sec_` | Only on the server, read from an environment variable. Never in code, in the repository, or in a bundle that reaches the browser. |
+| Public | `psc_pub_` | In the browser. Anyone who opens your page can see it; it is meant only for sending events. |
+| Secret | `psc_sec_` | Only on the server, read from an environment variable. Never in code, in the repository, or in a bundle that reaches the browser. |
 
-Each package refuses the other kind of key: `@atalvik/web` ignores a secret key and `@atalvik/node` ignores a public one. With `debug: true` it says so in the console.
+Each package refuses the other kind of key: `@periscat/web` ignores a secret key and `@periscat/node` ignores a public one. With `debug: true` it says so in the console.
 
 ## Browser
 
@@ -37,20 +37,20 @@ Each package refuses the other kind of key: `@atalvik/web` ignores a secret key 
 
 <!-- example: examples/web.ts#minimal -->
 ```ts
-import { createAtalvik } from '@atalvik/web'
+import { createPeriscat } from '@periscat/web'
 
-export const atalvik = createAtalvik({ key: 'atk_pub_your_key', site: 'public' })
+export const periscat = createPeriscat({ key: 'psc_pub_your_key', site: 'public' })
 
-atalvik.track('quote_requested', { plan: 'pro', seats: 5 })
+periscat.track('quote_requested', { plan: 'pro', seats: 5 })
 ```
 
 With the default options, the module records `session_started` and a `page_viewed` on page load and on every route change (`pushState`, `replaceState` and the back button). Events are sent in batches: 5 seconds after the first waiting event arrives, or as soon as there are 20. When the page is closed or hidden, it tries to send the oldest pending events, up to 60 KB, with one `keepalive` request per batch and no retries. If a send fails because of a network or server error, it is retried up to 3 times, waiting 1, 4 and 16 seconds; each attempt waits up to 10 seconds.
 
 The browser queue holds up to 200 events; when it is full, the oldest are dropped. The events of a send that fails on its last retry are lost: they are not kept for later.
 
-Calling `createAtalvik` again with the same key and the same `host` (for example with hot reload or `React.StrictMode`) returns the same client: views and listeners are not duplicated.
+Calling `createPeriscat` again with the same key and the same `host` (for example with hot reload or `React.StrictMode`) returns the same client: views and listeners are not duplicated.
 
-`createAtalvik` does not fail on the server: without `window` it returns a client that does nothing, so you can call it in code that is also rendered on the server.
+`createPeriscat` does not fail on the server: without `window` it returns a client that does nothing, so you can call it in code that is also rendered on the server.
 
 Options:
 
@@ -60,8 +60,8 @@ Options:
 | `site` | `'public'` | `'public'` or `'app'`. See the next section. |
 | `consent` | not set | Whether the person agreed (`true`), declined (`false`) or is not known yet (not set) to an identifier being stored in their browser. Only matters with `site: 'public'`. See below. |
 | `appVersion` | | Your application's version, up to 64 characters; it goes through the same text filter as properties. Added to every event. |
-| `host` | `https://in.atalvik.com` | Where events are sent. |
-| `autoPageViews` | `true` | With `false` no views are recorded automatically; call `atalvik.page()` yourself. |
+| `host` | `https://in.periscat.com` | Where events are sent. |
+| `autoPageViews` | `true` | With `false` no views are recorded automatically; call `periscat.page()` yourself. |
 | `routePattern` | | Function that returns the pattern of the current route. See below. |
 | `debug` | `false` | Writes warnings with `console.warn`. They never include the key or event data. |
 
@@ -73,7 +73,7 @@ Options:
 | --- | --- | --- |
 | For | Open sites: the people who arrive are anonymous. | Systems with a sign-in. |
 | Without consent (`consent` not set or `false`) | The anonymous identifier lives only in memory and lasts one page load. Nothing is written to the browser. | Always stored. |
-| With consent | The anonymous identifier and the session are stored in `localStorage` (`atalvik_anon` and `atalvik_session`). | Same. |
+| With consent | The anonymous identifier and the session are stored in `localStorage` (`periscat_anon` and `periscat_session`). | Same. |
 | "Do Not Track" and Global Privacy Control | If the browser sends either when the client is created, the module does nothing. | Not applied. |
 | `identify()` | Affects only later events. | Also assigns the user to the events that were still waiting. |
 
@@ -85,24 +85,24 @@ With `site: 'app'`, whoever runs the system is responsible for telling their use
 
 <!-- example: examples/web-consent.ts#consent -->
 ```ts
-const atalvik = createAtalvik({
-  key: 'atk_pub_your_key',
+const periscat = createPeriscat({
+  key: 'psc_pub_your_key',
   site: 'public',
   consent: bannerAccepted(), // what the visitor chose on an earlier visit
 })
 
 // from your consent banner
-export const accept = () => atalvik.setConsent(true)
-export const decline = () => atalvik.setConsent(false)
+export const accept = () => periscat.setConsent(true)
+export const decline = () => periscat.setConsent(false)
 ```
 
-Omitting `consent` means "not known yet": the module works in memory and neither reads, uses, writes nor deletes anything in `localStorage`, not even what an earlier visit stored. Only an explicit `consent: false` or a `setConsent(false)` deletes the `atalvik_anon` and `atalvik_session` keys (`setConsent(false)` also when it was not known). `setConsent(true)` starts using storage and, if an identifier is already stored, adopts it together with its session if that is still active.
+Omitting `consent` means "not known yet": the module works in memory and neither reads, uses, writes nor deletes anything in `localStorage`, not even what an earlier visit stored. Only an explicit `consent: false` or a `setConsent(false)` deletes the `periscat_anon` and `periscat_session` keys (`setConsent(false)` also when it was not known). `setConsent(true)` starts using storage and, if an identifier is already stored, adopts it together with its session if that is still active.
 
 ### Asynchronous consent banner
 
 <!-- example: examples/web-consent.ts#consent-async -->
 ```ts
-const later = createAtalvik({ key: 'atk_pub_your_key', site: 'public' }) // consent omitted: not known yet
+const later = createPeriscat({ key: 'psc_pub_your_key', site: 'public' }) // consent omitted: not known yet
 
 // the banner answers some time later (or the visitor never answers)
 void bannerAnswer().then((accepted) => later.setConsent(accepted))
@@ -137,11 +137,11 @@ A storage that can be read but not written, or that throws, is not taken for a w
 
 <!-- example: examples/web-identify.ts#identify -->
 ```ts
-const atalvik = createAtalvik({ key: 'atk_pub_your_key', site: 'app' })
+const periscat = createPeriscat({ key: 'psc_pub_your_key', site: 'app' })
 
 // after sign-in: your internal ids, never an email address
-atalvik.identify(user.id) // before setAccount: a different user also clears the previous account
-atalvik.setAccount(account.id, account.name)
+periscat.identify(user.id) // before setAccount: a different user also clears the previous account
+periscat.setAccount(account.id, account.name)
 ```
 
 Use your system's internal identifier, never an email address or other personal data. An identifier that contains `@` or `%40`, is empty or is longer than 128 characters is ignored (with `debug: true` a warning is printed, without the value); the module does not recognize an email address written another way. An `identify()` with an invalid identifier forgets the previous user just as `reset()` does, so later events never go out under the wrong person, and a `setAccount()` with an invalid identifier forgets the account. Once there is a `userId`, events no longer carry the anonymous identifier.
@@ -150,11 +150,11 @@ Switching users without calling `reset()` also clears the account: call `identif
 
 `accountName` is sent with the first event that gets the `accountId` after `setAccount` (with `site: 'app'` that can be an event that was already waiting), not with every event. If a consent withdrawal discards that event, the name is pending again.
 
-**On a public site**, `identify()` only affects later events. The first view is recorded a moment after the client is created, so for it to count for that user, `identify()` must run synchronously right after `createAtalvik`:
+**On a public site**, `identify()` only affects later events. The first view is recorded a moment after the client is created, so for it to count for that user, `identify()` must run synchronously right after `createPeriscat`:
 
 <!-- example: examples/web-identify.ts#public-identify -->
 ```ts
-const visits = createAtalvik({ key: 'atk_pub_your_key', site: 'public', consent: bannerAccepted() })
+const visits = createPeriscat({ key: 'psc_pub_your_key', site: 'public', consent: bannerAccepted() })
 visits.identify(user.id) // in the same tick: the first view is recorded a moment later
 ```
 
@@ -165,7 +165,7 @@ If the person is only known later, that view counts as an anonymous visitor's. T
 <!-- example: examples/web.ts#sign-out -->
 ```ts
 export function onSignOut() {
-  atalvik.reset()
+  periscat.reset()
 }
 ```
 
@@ -175,11 +175,11 @@ Do not await the browser's `flush()` before a sign-out redirect: with the servic
 
 ### Route pattern
 
-Every browser event, page views and the ones from `track`, carries the route in `path`, without query parameters or hash. With `routePattern` (or with `atalvik.page('/users/:id')`) you send your router's pattern (`/users/:id`); if you don't provide it, or the function returns `undefined` or throws, the real path is used. In both cases the module strips the query and the hash, and replaces with `:id` the segments made only of digits, UUIDs and the ones that contain `@` or `%40`. In the real path, segments longer than 24 characters are replaced too; in a pattern you provide they are kept, unless the segment is longer than 24 characters and contains a digit. An optional parameter such as `:lang?` is kept as `:lang`.
+Every browser event, page views and the ones from `track`, carries the route in `path`, without query parameters or hash. With `routePattern` (or with `periscat.page('/users/:id')`) you send your router's pattern (`/users/:id`); if you don't provide it, or the function returns `undefined` or throws, the real path is used. In both cases the module strips the query and the hash, and replaces with `:id` the segments made only of digits, UUIDs and the ones that contain `@` or `%40`. In the real path, segments longer than 24 characters are replaced too; in a pattern you provide they are kept, unless the segment is longer than 24 characters and contains a digit. An optional parameter such as `:lang?` is kept as `:lang`.
 
 A view is not repeated when the real path and the pattern are the same as the previous view's; if either changes it is another view (`page('/a')` then `page('/b')` at one URL are two). A page the browser restores from its back/forward cache (`pageshow` with `persisted`) counts as a view even if the path has not changed. With `autoPageViews: false` no automatic view is counted.
 
-If you call `createAtalvik` again with the same key and `host` but other options (`site`, `consent`, `appVersion`, `autoPageViews` or `routePattern`), the first client is returned and the new options are ignored; with `debug: true` a warning is printed.
+If you call `createPeriscat` again with the same key and `host` but other options (`site`, `consent`, `appVersion`, `autoPageViews` or `routePattern`), the first client is returned and the new options are ignored; with `debug: true` a warning is printed.
 
 The module calls `routePattern` shortly after each URL change, so the examples match `window.location.pathname` against the application's routes instead of depending on the router's internal state. The router examples use `site: 'app'`, the usual choice for an application with sign-in; on a public site, leave it as `'public'`.
 
@@ -187,14 +187,14 @@ The module calls `routePattern` shortly after each URL change, so the examples m
 
 <!-- example: examples/react-router-5.ts -->
 ```ts
-import { createAtalvik } from '@atalvik/web'
+import { createPeriscat } from '@periscat/web'
 import { matchPath } from 'react-router-dom'
 
 // the path of each <Route> in your app
 const patterns = ['/users/:id/edit', '/users/:id', '/']
 
-createAtalvik({
-  key: 'atk_pub_your_key',
+createPeriscat({
+  key: 'psc_pub_your_key',
   site: 'app',
   routePattern: () =>
     patterns.find((path) => matchPath(window.location.pathname, { path, exact: true })),
@@ -205,7 +205,7 @@ createAtalvik({
 
 <!-- example: examples/react-router-7.ts -->
 ```ts
-import { createAtalvik } from '@atalvik/web'
+import { createPeriscat } from '@periscat/web'
 import { matchRoutes, type RouteObject } from 'react-router'
 
 // the array you pass to createBrowserRouter(routes)
@@ -231,8 +231,8 @@ function patternOf(pathname: string): string | undefined {
   return '/' + joined.split('/').filter(Boolean).join('/')
 }
 
-createAtalvik({
-  key: 'atk_pub_your_key',
+createPeriscat({
+  key: 'psc_pub_your_key',
   site: 'app',
   routePattern: () => patternOf(window.location.pathname),
 })
@@ -242,12 +242,12 @@ createAtalvik({
 
 <!-- example: examples/tanstack-router.ts -->
 ```ts
-import { createAtalvik } from '@atalvik/web'
+import { createPeriscat } from '@periscat/web'
 import { rootRouteId } from '@tanstack/react-router'
 import { router } from './router' // the result of your createRouter(...)
 
-createAtalvik({
-  key: 'atk_pub_your_key',
+createPeriscat({
+  key: 'psc_pub_your_key',
   site: 'app',
   routePattern: () => {
     const leaf = router.matchRoutes(window.location.pathname).at(-1)
@@ -264,15 +264,15 @@ If the application is served under a prefix, `window.location.pathname` includes
 
 <!-- example: examples/hash-router.ts -->
 ```ts
-import { createAtalvik } from '@atalvik/web'
+import { createPeriscat } from '@periscat/web'
 
 // the route of each screen of your app, as it appears after the "#"
 const patterns = ['/ventas/:id', '/ventas', '/']
 const matches = (pattern: string, route: string) =>
   new RegExp('^' + pattern.replace(/:\w+/g, '[^/]+') + '$').test(route)
 
-createAtalvik({
-  key: 'atk_pub_your_key',
+createPeriscat({
+  key: 'psc_pub_your_key',
   site: 'app',
   // with a hash router the pathname never changes, so the route comes from the hash
   routePattern: () => {
@@ -286,7 +286,7 @@ With a hash router (`/#/ventas/1`) the module never reads the hash: the real pat
 
 ### Content Security Policy (CSP)
 
-If your page sets `Content-Security-Policy`, allow the events' destination in `connect-src`, for example `connect-src 'self' https://in.atalvik.com` (or your `host`). Otherwise the browser blocks the sends.
+If your page sets `Content-Security-Policy`, allow the events' destination in `connect-src`, for example `connect-src 'self' https://in.periscat.com` (or your `host`). Otherwise the browser blocks the sends.
 
 ## Server
 
@@ -294,26 +294,26 @@ If your page sets `Content-Security-Policy`, allow the events' destination in `c
 
 <!-- example: examples/node.ts#lambda -->
 ```ts
-import { createAtalvik } from '@atalvik/node'
+import { createPeriscat } from '@periscat/node'
 
-const atalvik = createAtalvik({ key: process.env.ATALVIK_SECRET_KEY })
+const periscat = createPeriscat({ key: process.env.PERISCAT_SECRET_KEY })
 
 export async function handler(event: { userId: string; accountId: string }) {
-  atalvik.track({
+  periscat.track({
     name: 'report_generated',
     userId: event.userId,
     accountId: event.accountId,
     props: { format: 'pdf', pages: 12 },
   })
 
-  const sent = await atalvik.flush() // { accepted, rejected, failed }, never throws
+  const sent = await periscat.flush() // { accepted, rejected, failed }, never throws
   if (sent.failed) console.warn(`${sent.failed} analytics events were lost`)
 
   return { statusCode: 200 }
 }
 ```
 
-Create the client outside the handler so it is reused between invocations. `track` only queues; nothing is sent until `flush()`. Wait for `await atalvik.flush()` before responding: a Lambda function can be frozen as soon as it responds, and whatever is still in the queue would be lost.
+Create the client outside the handler so it is reused between invocations. `track` only queues; nothing is sent until `flush()`. Wait for `await periscat.flush()` before responding: a Lambda function can be frozen as soon as it responds, and whatever is still in the queue would be lost.
 
 `flush()` never throws or rejects. It returns how many events ended up in each outcome:
 
@@ -334,7 +334,7 @@ Options: `key`, `host`, `appVersion` and `debug` mean the same as in the browser
 <!-- example: examples/node.ts#retry -->
 ```ts
 // a retry of the same invoice sends the same id and ts, so it is not counted twice
-atalvik.track({
+periscat.track({
   name: 'invoice_paid',
   id: `invoice_paid_${invoice.id}`,
   ts: new Date(invoice.paidAt),
@@ -343,11 +343,11 @@ atalvik.track({
 })
 ```
 
-If the module is not given an `id`, it generates a new UUID for every event. If your function is retried and records the same fact again, Atalvik would count it twice. Pass an `id` derived from the fact itself (the invoice or order identifier) and, if the fact already happened, its `ts`. Atalvik deduplicates by `id`. The service rejects events that are more than 72 hours old or dated in the future, so a very late retry with the original `ts` can be rejected (it shows up in `rejected`). The `id` can be up to 128 characters and cannot contain `@` or `%40`; if it is not valid, it is replaced with a UUID.
+If the module is not given an `id`, it generates a new UUID for every event. If your function is retried and records the same fact again, Periscat would count it twice. Pass an `id` derived from the fact itself (the invoice or order identifier) and, if the fact already happened, its `ts`. Periscat deduplicates by `id`. The service rejects events that are more than 72 hours old or dated in the future, so a very late retry with the original `ts` can be rejected (it shows up in `rejected`). The `id` can be up to 128 characters and cannot contain `@` or `%40`; if it is not valid, it is replaced with a UUID.
 
 ## Registered events and properties
 
-Event and property names are registered in Atalvik's catalog. The server ignores what is not registered. An unregistered property is removed and the event is kept. An unregistered event is not stored, although its name is counted so it can be registered. What came before the registration is not recovered. The server answers unregistered events as rejected, and `flush()` counts them in `rejected`.
+Event and property names are registered in Periscat's catalog. The server ignores what is not registered. An unregistered property is removed and the event is kept. An unregistered event is not stored, although its name is counted so it can be registered. What came before the registration is not recovered. The server answers unregistered events as rejected, and `flush()` counts them in `rejected`.
 
 `page_viewed` and `session_started` are automatic in the browser and reserved: `track` ignores them, in both packages.
 
@@ -382,7 +382,7 @@ Each event has these fields:
 | `props` | If you give them | If you give them | Properties that passed the limits. |
 | `appVersion` | If you set the option | If you set the option | Your application's version. |
 
-Each request adds `v` (the format version, 1), `sentAt` (the send time), `sdk` (`{ name, version }`: the sending package, `@atalvik/web` or `@atalvik/node`, and its version) and the key: in the body from the browser, in the `Authorization` header from the server.
+Each request adds `v` (the format version, 1), `sentAt` (the send time), `sdk` (`{ name, version }`: the sending package, `@periscat/web` or `@periscat/node`, and its version) and the key: in the body from the browser, in the `Authorization` header from the server.
 
 ## What is never sent
 
@@ -405,7 +405,7 @@ A browser without `fetch` or without `crypto.randomUUID` does not send anything 
 
 ## Ad blockers
 
-Ad and tracking blockers, and some corporate networks, can block browser requests, and the module has no way of knowing. Send the events you cannot afford to lose (payments, sign-ups, any figure that carries money or decisions) from the server with `@atalvik/node`, and use the browser for navigation and interface usage.
+Ad and tracking blockers, and some corporate networks, can block browser requests, and the module has no way of knowing. Send the events you cannot afford to lose (payments, sign-ups, any figure that carries money or decisions) from the server with `@periscat/node`, and use the browser for navigation and interface usage.
 
 ## Development
 

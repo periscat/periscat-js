@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@atalvik/core', async (orig) => {
-  const core = await orig<typeof import('@atalvik/core')>()
+vi.mock('@periscat/core', async (orig) => {
+  const core = await orig<typeof import('@periscat/core')>()
   return {
     ...core,
     // pretend one event cannot be measured, the way a serialization failure would
@@ -12,7 +12,7 @@ vi.mock('@atalvik/core', async (orig) => {
   }
 })
 
-import { createAtalvik } from './index.ts'
+import { createPeriscat } from './index.ts'
 
 const sent: any[] = []
 beforeEach(() => {
@@ -26,7 +26,7 @@ beforeEach(() => {
 
 describe('splitBatches failing', () => {
   it('drops only the event that cannot be batched, counts it as failed, and does not reject', async () => {
-    const node = createAtalvik({ key: 'atk_sec_test' })
+    const node = createPeriscat({ key: 'psc_sec_test' })
     node.track({ name: 'fine_one', id: 'a' })
     node.track({ name: 'poison', id: 'b' })
     node.track({ name: 'fine_two', id: 'c' })
@@ -35,7 +35,7 @@ describe('splitBatches failing', () => {
   })
 
   it('the next flush is not contaminated', async () => {
-    const node = createAtalvik({ key: 'atk_sec_test' })
+    const node = createPeriscat({ key: 'psc_sec_test' })
     node.track({ name: 'poison' })
     await node.flush()
     node.track({ name: 'fine_one', id: 'n' })

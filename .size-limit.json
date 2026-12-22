@@ -1,6 +1,6 @@
 [
   {
-    "name": "@atalvik/web (ESM, gzip)",
+    "name": "@periscat/web (ESM, gzip)",
     "path": "packages/web/dist/index.js",
     "gzip": true,
     "limit": "5000 B"

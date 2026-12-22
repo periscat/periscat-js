@@ -16,7 +16,7 @@ const win = process.platform === 'win32'
 
 const ALLOWED = ['package.json', 'README.md', 'LICENSE']
 const REQUIRED_DIST = ['dist/index.js', 'dist/index.cjs', 'dist/index.d.ts', 'dist/index.d.cts']
-const SECRET = /atk_(?:pub|sec)_[A-Za-z0-9_-]{13,}/
+const SECRET = /psc_(?:pub|sec)_[A-Za-z0-9_-]{13,}/
 const RUNTIME_DEPS = ['dependencies', 'optionalDependencies', 'peerDependencies']
 const INSTALL_SCRIPTS = ['preinstall', 'install', 'postinstall']
 
@@ -78,7 +78,7 @@ function inspect(name, files, rootLicense) {
   for (const s of INSTALL_SCRIPTS) if (manifest.scripts?.[s]) problems.push(`declares the ${s} script`)
 
   // the SDK names itself in every request: the bundle must carry the version the manifest publishes
-  const sdkName = `@atalvik/${name}`
+  const sdkName = `@periscat/${name}`
   for (const p of ['dist/index.js', 'dist/index.cjs']) {
     const code = get(p)
     if (code === undefined) continue
@@ -89,7 +89,7 @@ function inspect(name, files, rootLicense) {
 
   for (const f of files) {
     const text = f.data.toString('utf8')
-    if (text.includes('@atalvik/core')) problems.push(`${f.path} references @atalvik/core`)
+    if (text.includes('@periscat/core')) problems.push(`${f.path} references @periscat/core`)
     const secret = SECRET.exec(text)
     if (secret) problems.push(`${f.path} contains something that looks like a key (${secret[0].slice(0, 12)}...)`)
   }
@@ -100,33 +100,33 @@ function inspect(name, files, rootLicense) {
 const consumer = {
   web: {
     libs: [['ES2022', 'DOM']],
-    esm: `import { createAtalvik, type AtalvikWeb, type WebOptions } from '@atalvik/web'
+    esm: `import { createPeriscat, type PeriscatWeb, type WebOptions } from '@periscat/web'
 declare const env: Record<string, string | undefined>
-const options: WebOptions = { key: env.ATALVIK_KEY, site: 'app', routePattern: () => undefined }
-const atalvik: AtalvikWeb = createAtalvik(options)
-atalvik.identify('usr_1')
-atalvik.track('plan_changed', { plan: 'pro', seats: 3, trial: false })
-const done: Promise<void> = atalvik.flush()
+const options: WebOptions = { key: env.PERISCAT_KEY, site: 'app', routePattern: () => undefined }
+const periscat: PeriscatWeb = createPeriscat(options)
+periscat.identify('usr_1')
+periscat.track('plan_changed', { plan: 'pro', seats: 3, trial: false })
+const done: Promise<void> = periscat.flush()
 export { done }
 `,
-    cjs: `import atalvik = require('@atalvik/web')
-const client = atalvik.createAtalvik({ key: 'atk_pub_check' })
+    cjs: `import periscat = require('@periscat/web')
+const client = periscat.createPeriscat({ key: 'psc_pub_check' })
 client.setAccount('acc_1', 'Acme')
 client.reset()
 `,
   },
   node: {
     libs: [['ES2022', 'DOM'], ['ES2022']],
-    esm: `import { createAtalvik, type AtalvikNode, type NodeOptions, type SendResult } from '@atalvik/node'
+    esm: `import { createPeriscat, type PeriscatNode, type NodeOptions, type SendResult } from '@periscat/node'
 declare const env: Record<string, string | undefined>
-const options: NodeOptions = { key: env.ATALVIK_SECRET_KEY, timeoutMs: 2000 }
-const atalvik: AtalvikNode = createAtalvik(options)
-atalvik.track({ name: 'invoice_paid', userId: 'usr_1', ts: new Date(), props: { total: 10 } })
-const sent: Promise<SendResult> = atalvik.flush()
+const options: NodeOptions = { key: env.PERISCAT_SECRET_KEY, timeoutMs: 2000 }
+const periscat: PeriscatNode = createPeriscat(options)
+periscat.track({ name: 'invoice_paid', userId: 'usr_1', ts: new Date(), props: { total: 10 } })
+const sent: Promise<SendResult> = periscat.flush()
 export { sent }
 `,
-    cjs: `import atalvik = require('@atalvik/node')
-const client = atalvik.createAtalvik({ key: 'atk_sec_check' })
+    cjs: `import periscat = require('@periscat/node')
+const client = periscat.createPeriscat({ key: 'psc_sec_check' })
 client.track({ name: 'a_b' })
 void client.flush().then((r: { accepted: number; rejected: number; failed: number }) => r.failed)
 `,
@@ -171,7 +171,7 @@ function install(name, tarball, tmp) {
 
 function main() {
   const rootLicense = readFileSync(join(root, 'LICENSE'), 'utf8')
-  const tmp = mkdtempSync(join(tmpdir(), 'atalvik-check-'))
+  const tmp = mkdtempSync(join(tmpdir(), 'periscat-check-'))
   const problems = []
   try {
     for (const name of ['web', 'node']) {

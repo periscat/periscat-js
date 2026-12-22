@@ -1,4 +1,4 @@
-import { createAtalvik } from '@atalvik/web'
+import { createPeriscat } from '@periscat/web'
 import { matchRoutes, type RouteObject } from 'react-router'
 
 // the array you pass to createBrowserRouter(routes)
@@ -24,8 +24,8 @@ function patternOf(pathname: string): string | undefined {
   return '/' + joined.split('/').filter(Boolean).join('/')
 }
 
-createAtalvik({
-  key: 'atk_pub_your_key',
+createPeriscat({
+  key: 'psc_pub_your_key',
   site: 'app',
   routePattern: () => patternOf(window.location.pathname),
 })
