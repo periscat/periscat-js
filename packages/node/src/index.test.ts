@@ -644,6 +644,47 @@ describe('429', () => {
   })
 })
 
+describe('server control', () => {
+  const service = (control: object) => {
+    vi.useFakeTimers()
+    const sent: string[][] = []
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => {
+      const ids = JSON.parse(String(init.body)).events.map((e: any) => e.id)
+      sent.push(ids)
+      return new Response(JSON.stringify({ accepted: ids.length, rejected: [], ...(sent.length === 1 && { control }) }), { status: 202 })
+    })
+    return sent
+  }
+
+  it('stop drops the queue and makes no more requests', async () => {
+    const sent = service({ stop: true })
+    const node = createPeriscat({ key: KEY })
+    node.track({ name: 'a_b' })
+    const first = node.flush()
+    node.track({ name: 'c_d' })
+    expect(await first).toEqual({ accepted: 1, rejected: 0, failed: 1 })
+    node.track({ name: 'e_f' })
+    expect(await node.flush()).toEqual(ZERO)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('minIntervalSeconds keeps the events queued and then sends one batch per interval', async () => {
+    const sent = service({ minIntervalSeconds: 20 })
+    const node = createPeriscat({ key: KEY })
+    node.track({ name: 'a_b' })
+    await node.flush()
+    for (let i = 0; i < 70; i++) node.track({ name: 'a_b', id: 'e' + i })
+    expect(await node.flush()).toEqual(ZERO)
+    expect(sent).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(await node.flush()).toEqual({ accepted: 50, rejected: 0, failed: 0 })
+    expect(await node.flush()).toEqual(ZERO)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(await node.flush()).toEqual({ accepted: 20, rejected: 0, failed: 0 })
+    expect(sent.slice(1).flat()).toEqual(Array.from({ length: 70 }, (_, i) => 'e' + i))
+  })
+})
+
 describe('timers and global fetch', () => {
   it('has no timer outside flush and none left after it', async () => {
     vi.useFakeTimers()

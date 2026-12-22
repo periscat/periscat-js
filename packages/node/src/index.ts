@@ -110,11 +110,11 @@ function build(options: NodeOptions): PeriscatNode {
   let shortUntil = 0 // after a full flush with failures, flushes make one short attempt until this time
   let overflowed = false // the overflow warning is printed once per fill
   const inProgress = new Set<Promise<unknown>>()
-  let discarded = 0 // queued events dropped when the key was rejected, not yet counted by a flush
+  let discarded = 0 // queued events dropped when the client was stopped, not yet counted by a flush
   transport.onStop = () => {
     discarded = queue.length
     queue = []
-    warn('key rejected (401 or 403), sending stopped')
+    warn('sending stopped by the server')
   }
 
   const make = (ev: object): PeriscatEvent | undefined => {
@@ -187,7 +187,7 @@ function build(options: NodeOptions): PeriscatNode {
       total.rejected += r.rejected
       total.failed += r.failed
     }
-    // a 429: those events go back ahead of the newer ones, within the queue limit
+    // held back (429 or minimum interval): those events go back ahead of the newer ones, within the queue limit
     queue = batches.filter((_, i) => results[i]!.limited).flat().concat(queue).slice(-QUEUE_MAX)
     // a short attempt that fails does not extend the window: a slow service would never get a full one again
     if (total.failed) {
@@ -218,7 +218,7 @@ function build(options: NodeOptions): PeriscatNode {
       try {
         const earlier = [...inProgress]
         let events: PeriscatEvent[] = []
-        // while a 429 wait lasts, the events stay queued
+        // while a wait lasts (429 or minimum interval), the events stay queued
         if (!pauseLeft(transport)) {
           events = queue
           queue = []

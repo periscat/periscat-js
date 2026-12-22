@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { sendBatch, type Transport } from './transport.ts'
+import { pauseLeft, sendBatch, type Transport } from './transport.ts'
 import type { PeriscatEvent } from './types.ts'
 
 const events: PeriscatEvent[] = [
@@ -243,16 +243,16 @@ describe('sendBatch', () => {
     }
   })
 
-  it('aborts the request of a non-2xx response without reading its body', async () => {
-    const text = vi.fn(async () => '')
+  it('reads the body of a non-2xx response and then aborts the request', async () => {
     let signal: AbortSignal | undefined
+    let abortedWhileReading: boolean | undefined
     const { t } = make(async (_u, init) => {
       signal = init.signal
-      return { status: 400, text }
+      return { status: 400, text: async () => ((abortedWhileReading = init.signal.aborted), '{}') }
     })
     await sendBatch(t, events)
+    expect(abortedWhileReading).toBe(false)
     expect(signal!.aborted).toBe(true)
-    expect(text).not.toHaveBeenCalled()
   })
 
   it('reads a 2xx body before aborting the request', async () => {
@@ -467,5 +467,91 @@ describe('format version', () => {
     const unknown = make(async () => reply(400))
     expect(await sendBatch(unknown.t, events)).toEqual({ accepted: 0, rejected: 0, failed: 2 })
     expect(unknown.fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('server control', () => {
+  const NOW = Date.UTC(2026, 0, 1)
+
+  it.each([202, 400, 429, 503])('stop: true on a %i stops the client, with no retry', async (status) => {
+    const onStop = vi.fn()
+    const { t, fetch, sleeps } = make(async () => reply(status, { control: { stop: true } }), { onStop })
+    const result = await sendBatch(t, events)
+    expect(result).toEqual(status === 202 ? { accepted: 2, rejected: 0, failed: 0 } : { accepted: 0, rejected: 0, failed: 2 })
+    await sendBatch(t, events)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(sleeps).toEqual([])
+    expect(onStop).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    [1, 5],
+    [-10, 5],
+    [0, 5],
+    [60, 60],
+    [7.5, 7.5],
+    [86_400, 3600],
+  ])('minIntervalSeconds %d waits %d s between requests', async (asked, seconds) => {
+    let at = NOW
+    const { t, fetch } = make(async () => reply(202, { control: { minIntervalSeconds: asked } }), { now: () => new Date(at) })
+    await sendBatch(t, events)
+    at += seconds * 1000 - 1
+    expect(await sendBatch(t, events)).toEqual({ accepted: 0, rejected: 0, failed: 0, limited: true })
+    expect(pauseLeft(t)).toBe(1)
+    at += 1
+    await sendBatch(t, events)
+    expect(fetch).toHaveBeenCalledTimes(2)
+    // "from now on": the next request starts a new wait, without the field being repeated
+    expect(pauseLeft(t)).toBe(seconds * 1000)
+  })
+
+  it('keeps the interval when a later response has no control', async () => {
+    let at = NOW
+    let n = 0
+    const { t } = make(async () => reply(202, n++ ? {} : { control: { minIntervalSeconds: 30 } }), { now: () => new Date(at) })
+    await sendBatch(t, events)
+    at += 30_000
+    await sendBatch(t, events)
+    expect(pauseLeft(t)).toBe(30_000)
+  })
+
+  it.each([500, 413])('applies the interval of a %i body too', async (status) => {
+    const { t } = make(async () => reply(status, { control: { minIntervalSeconds: 40 } }), { now: () => new Date(NOW) })
+    await sendBatch(t, events, { retries: 0 })
+    expect(pauseLeft(t)).toBe(40_000)
+  })
+
+  it('does not count the interval as a step of the 429 backoff', async () => {
+    let at = NOW
+    const { t } = make(async () => reply(429, { control: { minIntervalSeconds: 5 } }), { now: () => new Date(at) })
+    for (let i = 0; i < 4; i++) {
+      await sendBatch(t, events)
+      at += Math.max(pauseLeft(t), 1)
+    }
+    expect(t.gate.strikes).toBe(4)
+  })
+
+  it.each([
+    '',
+    'nope',
+    'null',
+    '"text"',
+    '{"control":null}',
+    '{"control":true}',
+    '{"control":{"stop":"true","minIntervalSeconds":"60"}}',
+    '{"control":{"stop":1,"minIntervalSeconds":null,"later":1}}',
+    '{"control":{"minIntervalSeconds":1e999}}',
+    '{"later":true}',
+  ])('ignores the body %j', async (body) => {
+    const { t, fetch } = make(async () => reply(202, body))
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+    await sendBatch(t, events)
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('goes by the status when the body of an error cannot be read', async () => {
+    const { t, fetch } = make(async () => ({ status: 503, text: () => Promise.reject(new Error('cut')) }))
+    expect(await sendBatch(t, events, { retries: 1 })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).toHaveBeenCalledTimes(2)
   })
 })

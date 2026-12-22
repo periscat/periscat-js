@@ -2,12 +2,16 @@ import type { PeriscatEvent, Batch, SendResult } from './types.ts'
 
 /** What the service has answered so far: shared by every send of one client. */
 export interface Gate {
-  /** The key was rejected (401 or 403): nothing else is sent. */
+  /** The key was rejected (401 or 403) or the server said to stop: nothing else is sent. */
   stopped?: boolean
   /** After a 429, no request before this time (epoch ms). */
   until?: number
   /** 429 answers in a row, the base of the backoff. */
   strikes?: number
+  /** Minimum ms between requests, asked by the server. */
+  interval?: number
+  /** When the last request left (epoch ms). */
+  last?: number
 }
 
 /** `limited`: not sent because of a 429; the caller keeps the events. */
@@ -26,22 +30,26 @@ export interface Transport {
   /** Which SDK and version sends: part of every request. */
   sdk: { name: string; version: string }
   gate: Gate
-  /** Called once, when the key is rejected. */
+  /** Called once, when the client is stopped. */
   onStop?: () => void
 }
 
 const DELAYS = [1000, 4000, 16000]
 const MAX_PAUSE = 300_000
 
-/** How long a 429 still holds requests back, in ms. */
-export const pauseLeft = (t: Transport): number => (t.gate.until ? Math.max(0, t.gate.until - t.now().getTime()) : 0)
+/** How long requests are still held back (429 or minimum interval), in ms. */
+export function pauseLeft(t: Transport): number {
+  const g = t.gate
+  const at = Math.max(g.until ?? 0, g.interval ? g.last! + g.interval : 0)
+  return at ? Math.max(0, at - t.now().getTime()) : 0
+}
 
 // Retry-After (seconds or an HTTP date) plus up to 1 s; without a usable one, exponential backoff with full jitter
 function pause(t: Transport, header: string | null) {
   const g = t.gate
   const now = t.now().getTime()
   // answers to requests that left together are one step of the backoff
-  if (!pauseLeft(t)) g.strikes = (g.strikes ?? 0) + 1
+  if (!(g.until! > now)) g.strikes = (g.strikes ?? 0) + 1
   const asked = /^\d+$/.test(header ?? '') ? Number(header) * 1000 : Date.parse(header ?? '') - now
   const wait = asked > 0 ? Math.min(asked, MAX_PAUSE) + Math.random() * 1000 : Math.random() * Math.min(MAX_PAUSE, 1000 * 2 ** (g.strikes! - 1))
   g.until = Math.max(g.until ?? 0, now + wait)
@@ -71,7 +79,9 @@ export async function sendBatch(
       }
       if (t.gate.stopped || opts.cancelled?.()) return failed
       if (pauseLeft(t)) return limited
-      const batch: Batch = { v: 1, sentAt: t.now().toISOString(), sdk: t.sdk, events }
+      const at = t.now()
+      t.gate.last = at.getTime()
+      const batch: Batch = { v: 1, sentAt: at.toISOString(), sdk: t.sdk, events }
       if (pub) batch.key = t.key
       const body = JSON.stringify(batch)
       const ctl = new AbortController()
@@ -87,24 +97,27 @@ export async function sendBatch(
           signal: ctl.signal,
           ...(opts.keepalive ? { keepalive: true } : {}),
         })
+        let data: any
+        try {
+          data = JSON.parse(await res.text())
+        } catch {}
+        // `control` may come with any status
+        const { stop, minIntervalSeconds: seconds } = data?.control ?? {}
+        if (Number.isFinite(seconds)) t.gate.interval = Math.min(3600, Math.max(5, seconds)) * 1000
+        if (!t.gate.stopped && (stop === true || res.status === 401 || res.status === 403)) {
+          t.gate.stopped = true
+          t.onStop?.()
+        }
         if (res.status >= 200 && res.status < 300) {
           t.gate.strikes = 0
-          let data: any
-          try {
-            data = JSON.parse(await res.text())
-          } catch {}
           const ok = Number.isInteger(data?.accepted) && data.accepted >= 0 && Array.isArray(data.rejected)
           return ok ? { accepted: data.accepted, rejected: data.rejected.length, failed: 0 } : { accepted: n, rejected: 0, failed: 0 }
         }
         if (res.status === 429) {
           pause(t, res.headers.get('Retry-After'))
-          return limited
+          return t.gate.stopped ? failed : limited
         }
-        if ((res.status === 401 || res.status === 403) && !t.gate.stopped) {
-          t.gate.stopped = true
-          t.onStop?.()
-        }
-        if (res.status < 500 && res.status !== 408) return failed
+        if (t.gate.stopped || (res.status < 500 && res.status !== 408)) return failed
       } catch {
         // network error or timeout: retry
       } finally {

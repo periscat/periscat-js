@@ -50,6 +50,8 @@ The browser queue holds up to 200 events; when it is full, the oldest are droppe
 
 If the service rejects the key (401 or 403), the client stops sending until the page is reloaded: it drops the queue and records no more events. If it answers 429, the events stay in the queue (with the same limit of 200) and no request goes out until the wait is over: the one `Retry-After` asks for plus up to 1 second, or, without that header, a random one whose ceiling doubles with each 429 in a row. The wait never exceeds about 5 minutes. While it lasts, `flush()` finishes without sending and the send on leaving the page is skipped. If the 429 answers that exit send itself, those events are lost.
 
+The service can also send orders in the body of any response, in the `control` field. With `stop: true` the client does the same as on a 401. With `minIntervalSeconds` it waits from then on at least that long between one request and the next (clamped to 5 to 3600 seconds): one batch of up to 50 events goes out per interval and the rest wait in the queue, with the same limit of 200. Within the interval, `flush()` and the send on leaving the page send nothing, so what is pending can be lost when the page is closed. A missing or malformed body is ignored.
+
 Calling `createPeriscat` again with the same key and the same `host` (for example with hot reload or `React.StrictMode`) returns the same client: views and listeners are not duplicated.
 
 `createPeriscat` does not fail on the server: without `window` it returns a client that does nothing, so you can call it in code that is also rendered on the server.
@@ -334,6 +336,8 @@ Failed events are not retried on the next `flush()`. `timeoutMs` (2000 ms by def
 Options: `key`, `host`, `appVersion` and `debug` mean the same as in the browser. `timeoutMs` exists only on the server; the browser waits up to 10 seconds per attempt and this cannot be changed. With `debug: true`, an invalid `userId`, `accountId` or `id` prints a warning without the value. `actor: 'system'` marks events that no person did directly (scheduled jobs, webhooks); the default is `'user'`.
 
 **Rejected key and limits.** After a 401 or 403 the client stops for the rest of the process: it drops the queue (the dropped events count in `failed` of that `flush()`), `track` records nothing and nothing else is sent. After a 429, the events of that send stay in the queue (with the same limit of 1000, the oldest dropped first) and count neither as delivered nor as failed; until the wait is over (`Retry-After` plus up to 1 second, or a random wait that grows with each 429 in a row, never more than about 5 minutes), `flush()` returns zeros without sending. The module sets no timers: they go out with the first `flush()` after the wait. If the process ends or the function is not invoked again before that, they are lost.
+
+**The `control` field.** In the body of any response, `control.stop: true` stops the client like a 401, and `control.minIntervalSeconds` (clamped to 5 to 3600) sets the minimum time between requests from then on: a `flush()` sends one batch of up to 50 events and leaves the rest queued, and before the interval has passed it returns zeros. Requests that had already left together are not affected. A missing or malformed body is ignored.
 
 ### Retrying without duplicates
 

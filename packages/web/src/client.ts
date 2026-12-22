@@ -169,7 +169,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
   }
   transport.onStop = () => {
     drop()
-    warn('key rejected (401 or 403), sending stopped')
+    warn('stopped by server')
   }
   const send = (): Promise<void> => {
     if (cycle) return cycle
@@ -318,7 +318,8 @@ function build(o: WebOptions, env: ClientEnv): Client {
       for (const x of pending) {
         const size = enc.encode(JSON.stringify(x.e)).length + 1
         const head = chosen.length % BATCH_MAX ? 0 : ENVELOPE
-        if (bytes + size + head > EXIT_BYTES) break
+        // with a minimum interval only one request may leave now
+        if (bytes + size + head > EXIT_BYTES || (transport.gate.interval && chosen.length === BATCH_MAX)) break
         bytes += size + head
         chosen.push({ x, size })
       }

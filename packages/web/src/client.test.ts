@@ -1150,3 +1150,67 @@ describe('429', () => {
     expect(s.fetchMock).toHaveBeenCalledTimes(2)
   })
 })
+
+describe('server control', () => {
+  const answer = (control: object) => async () => new Response(JSON.stringify({ control }), { status: 200 })
+
+  it('stop drops the queue and nothing else is sent in this page', async () => {
+    const s = setup({ site: 'app' })
+    let release!: (r: Response) => void
+    s.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)))
+    s.client.track('a_b')
+    const first = s.client.flush()
+    s.client.track('c_d')
+    release(await answer({ stop: true })())
+    await first
+    s.client.track('e_f')
+    await s.client.flush()
+    s.client.flushOnExit()
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+    expect(s.timers.filter((x) => x.live)).toEqual([])
+  })
+
+  it('minIntervalSeconds holds the events and sends them when it has passed', async () => {
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementationOnce(answer({ minIntervalSeconds: 60 }))
+    s.client.track('a_b')
+    await s.client.flush()
+    for (let i = 0; i < 25; i++) s.client.track('c_d')
+    s.tick(59_000)
+    await s.client.flush()
+    s.client.flushOnExit()
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+    expect(s.timers.filter((x) => x.live).map((x) => x.ms)).toEqual([1000])
+    s.tick(1000)
+    await s.client.flush()
+    expect(s.sent().filter((e) => e.name === 'c_d')).toHaveLength(25)
+  })
+
+  it('sends one batch per interval and keeps the rest', async () => {
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementationOnce(answer({ minIntervalSeconds: 10 }))
+    s.client.track('a_b')
+    await s.client.flush()
+    for (let i = 0; i < 120; i++) s.client.track('c_d')
+    for (let i = 0; i < 3; i++) {
+      s.tick(10_000)
+      await s.client.flush()
+      expect(s.fetchMock).toHaveBeenCalledTimes(2 + i)
+    }
+    expect(s.sent().filter((e) => e.name === 'c_d')).toHaveLength(120)
+  })
+
+  it('the exit send takes one batch once an interval is set, and leaves the rest queued', async () => {
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementationOnce(answer({ minIntervalSeconds: 10 }))
+    s.client.track('a_b')
+    await s.client.flush()
+    for (let i = 0; i < 70; i++) s.client.track('c_d')
+    s.tick(10_000)
+    s.client.flushOnExit()
+    expect(s.fetchMock).toHaveBeenCalledTimes(2)
+    s.tick(10_000)
+    await s.client.flush()
+    expect(s.sent().filter((e) => e.name === 'c_d')).toHaveLength(70)
+  })
+})

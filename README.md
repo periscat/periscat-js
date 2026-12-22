@@ -50,6 +50,8 @@ La cola del navegador guarda hasta 200 eventos; si se llena, se descartan los m�
 
 Si el servicio rechaza la llave (401 o 403), el cliente deja de enviar hasta que se recargue la página: descarta la cola y no registra más eventos. Si responde 429, los eventos se quedan en la cola (con el mismo límite de 200) y no sale ninguna petición hasta que pase la espera: la que indique `Retry-After` más hasta 1 segundo, o, sin ese encabezado, una al azar que crece al doble en cada 429 seguido. La espera nunca pasa de unos 5 minutos. Mientras dura, `flush()` termina sin enviar y el envío al salir de la página no se hace. Si el 429 responde justamente a ese envío de salida, esos eventos se pierden.
 
+El servicio también puede mandar órdenes en el cuerpo de cualquier respuesta, con el campo `control`. Con `stop: true` el cliente hace lo mismo que ante un 401. Con `minIntervalSeconds` espera desde entonces al menos ese tiempo entre una petición y la siguiente (se ajusta a un valor de 5 a 3600 segundos): sale un lote de hasta 50 eventos por intervalo y los demás esperan en la cola, con el mismo límite de 200. Dentro del intervalo, `flush()` y el envío al salir de la página no mandan nada, así que al cerrar la página se puede perder lo pendiente. Un cuerpo ausente o mal formado se ignora.
+
 Llamar `createPeriscat` otra vez con la misma llave y el mismo `host` (por ejemplo, con la recarga en caliente o `React.StrictMode`) devuelve el mismo cliente: no se duplican vistas ni escuchas.
 
 `createPeriscat` no falla en el servidor: sin `window` devuelve un cliente que no hace nada, así que puedes llamarlo en código que también se renderiza en el servidor.
@@ -334,6 +336,8 @@ Los eventos fallidos no se vuelven a intentar en el siguiente `flush()`. `timeou
 Opciones: `key`, `host`, `appVersion` y `debug` significan lo mismo que en el navegador. `timeoutMs` solo existe en el servidor; el navegador espera hasta 10 segundos por intento y no se puede cambiar. Con `debug: true`, un `userId`, `accountId` o `id` inválido imprime un aviso sin mostrar el valor. Con `actor: 'system'` marcas los eventos que no hizo una persona directamente (tareas programadas, webhooks); por omisión es `'user'`.
 
 **Llave rechazada y límites.** Tras un 401 o un 403 el cliente se detiene por el resto del proceso: descarta la cola (los eventos descartados cuentan en `failed` de ese `flush()`), `track` no registra y no se envía nada más. Tras un 429, los eventos de ese envío se quedan en la cola (con el mismo límite de 1000, se descartan antes los más antiguos) y no cuentan como entregados ni como fallidos; hasta que pase la espera (`Retry-After` más hasta 1 segundo, o una al azar que crece con cada 429 seguido, nunca más de unos 5 minutos), `flush()` devuelve ceros sin enviar. El módulo no crea temporizadores: salen con el primer `flush()` posterior a la espera. Si antes el proceso termina o la función no se vuelve a invocar, se pierden.
+
+**Campo `control`.** En el cuerpo de cualquier respuesta, `control.stop: true` detiene el cliente igual que un 401, y `control.minIntervalSeconds` (ajustado a un valor de 5 a 3600) fija el tiempo mínimo entre peticiones desde ese momento: un `flush()` manda un lote de hasta 50 eventos y deja los demás en la cola, y antes de que pase el intervalo devuelve ceros. Las peticiones que ya habían salido juntas no se ven afectadas. Un cuerpo ausente o mal formado se ignora.
 
 ### Reintentos sin duplicar
 
