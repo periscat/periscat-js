@@ -5,6 +5,7 @@ import {
   isValidName,
   normalizeHost,
   normalizePath,
+  pauseLeft,
   sendBatch,
   splitBatches,
   type PeriscatEvent,
@@ -153,11 +154,11 @@ function build(o: WebOptions, env: ClientEnv): Client {
     return e
   }
 
-  const arm = () => {
+  const arm = (ms = DELAY) => {
     cancel ??= env.setTimer(() => {
       cancel = undefined
       void send()
-    }, DELAY)
+    }, ms)
   }
   const drop = () => {
     queue = []
@@ -175,6 +176,11 @@ function build(o: WebOptions, env: ClientEnv): Client {
     cancel?.()
     cancel = undefined
     if (!queue.length) return Promise.resolve()
+    const wait = pauseLeft(transport)
+    if (wait) {
+      arm(wait)
+      return Promise.resolve()
+    }
     flight = queue
     queue = []
     const events = flight.map((x) => x.e)
@@ -184,7 +190,11 @@ function build(o: WebOptions, env: ClientEnv): Client {
       try {
         for (const g of splitBatches(events, 200_000, BATCH_MAX)) {
           if (cancelled()) break
-          await sendBatch(transport, g, { cancelled })
+          if ((await sendBatch(transport, g, { cancelled })).limited) {
+            // a 429: what was not sent waits in the queue, unless consent was withdrawn meanwhile
+            if (!cancelled()) queue = flight.filter((x) => !exited.has(x.e.id)).concat(queue).slice(-QUEUE_MAX)
+            break
+          }
           const done = new Set(g)
           flight = flight.filter((x) => !done.has(x.e))
         }
@@ -195,7 +205,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
       exited.clear()
       cycle = undefined
       if (queue.length >= SEND_AT) void send()
-      else if (queue.length) arm()
+      else if (queue.length) arm(pauseLeft(transport) || DELAY)
     }))
   }
   const enqueue = (...events: PeriscatEvent[]) => {
@@ -300,7 +310,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
       await send()
     },
     flushOnExit() {
-      if (transport.gate.stopped) return
+      if (transport.gate.stopped || pauseLeft(transport)) return
       const pending = [...flight.filter((x) => !exited.has(x.e.id)), ...queue]
       const enc = new TextEncoder()
       const chosen: { x: Entry; size: number }[] = []

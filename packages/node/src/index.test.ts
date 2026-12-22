@@ -587,6 +587,63 @@ describe('rejected key (401, 403)', () => {
   })
 })
 
+describe('429', () => {
+  const answer = (status: number, events: number, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify({ accepted: events, rejected: [] }), { status, headers })
+
+  it('keeps the events, makes no request during Retry-After and then sends them', async () => {
+    vi.useFakeTimers()
+    const sent: string[][] = []
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => {
+      const ids = JSON.parse(String(init.body)).events.map((e: any) => e.id)
+      sent.push(ids)
+      return answer(sent.length === 1 ? 429 : 202, ids.length, { 'Retry-After': '10' })
+    })
+    const node = createPeriscat({ key: KEY })
+    node.track({ name: 'a_b', id: 'one' })
+    expect(await node.flush()).toEqual(ZERO)
+    expect(vi.getTimerCount()).toBe(0)
+    node.track({ name: 'a_b', id: 'two' })
+    expect(await node.flush()).toEqual(ZERO)
+    expect(sent).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(await node.flush()).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+    expect(sent[1]).toEqual(['one', 'two'])
+  })
+
+  it('keeps at most 1000 events, the newest ones', async () => {
+    vi.useFakeTimers()
+    let status = 429
+    const sent: string[] = []
+    let release!: () => void
+    const held = new Promise<void>((r) => (release = r))
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => {
+      const events = JSON.parse(String(init.body)).events
+      if (status === 429) await held
+      else sent.push(...events.map((e: any) => e.id))
+      return answer(status, events.length)
+    })
+    const node = createPeriscat({ key: KEY })
+    for (let i = 0; i < 100; i++) node.track({ name: 'a_b', id: 'old' + i })
+    const first = node.flush()
+    for (let i = 0; i < 950; i++) node.track({ name: 'a_b', id: 'new' + i })
+    release()
+    await first
+    status = 202
+    await vi.advanceTimersByTimeAsync(2000)
+    expect((await node.flush()).accepted).toBe(1000)
+    expect([sent[0], sent[49], sent[50], sent.at(-1)]).toEqual(['old50', 'old99', 'new0', 'new949'])
+  })
+
+  it('does not put the client in the short mode', async () => {
+    const calls = fakeService((n) => (n === 1 ? { status: 429 } : undefined))
+    const node = createPeriscat({ key: KEY })
+    await flushOne(node)
+    expect((await flushOne(node)).ms).toBe(2000)
+    expect(calls).toHaveLength(2)
+  })
+})
+
 describe('timers and global fetch', () => {
   it('has no timer outside flush and none left after it', async () => {
     vi.useFakeTimers()

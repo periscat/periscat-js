@@ -4,9 +4,11 @@ import {
   cleanText,
   isValidName,
   normalizeHost,
+  pauseLeft,
   sendBatch,
   splitBatches,
   type Actor,
+  type Outcome,
   type PeriscatEvent,
   type Props,
   type SendResult,
@@ -174,7 +176,7 @@ function build(options: NodeOptions): PeriscatNode {
     const budget = short ? Math.min(SHORT_MS, transport.timeoutMs) : transport.timeoutMs
     const t: Transport = { ...transport, timeoutMs: budget }
     const results = await Promise.all(
-      batches.map((b) => sendBatch(t, b, { retries: short ? 0 : 1, budgetMs: budget }).catch((): SendResult => ({ accepted: 0, rejected: 0, failed: b.length }))),
+      batches.map((b) => sendBatch(t, b, { retries: short ? 0 : 1, budgetMs: budget }).catch((): Outcome => ({ accepted: 0, rejected: 0, failed: b.length }))),
     )
     const batched = batches.reduce((n, b) => n + b.length, 0)
     // events that could not be batched were dropped by the planner: they count as failed
@@ -185,6 +187,8 @@ function build(options: NodeOptions): PeriscatNode {
       total.rejected += r.rejected
       total.failed += r.failed
     }
+    // a 429: those events go back ahead of the newer ones, within the queue limit
+    queue = batches.filter((_, i) => results[i]!.limited).flat().concat(queue).slice(-QUEUE_MAX)
     // a short attempt that fails does not extend the window: a slow service would never get a full one again
     if (total.failed) {
       if (!short) shortUntil = Date.now() + SHORT_WINDOW_MS
@@ -213,9 +217,13 @@ function build(options: NodeOptions): PeriscatNode {
     async flush() {
       try {
         const earlier = [...inProgress]
-        const events = queue
-        queue = []
-        overflowed = false
+        let events: PeriscatEvent[] = []
+        // while a 429 wait lasts, the events stay queued
+        if (!pauseLeft(transport)) {
+          events = queue
+          queue = []
+          overflowed = false
+        }
         const own = deliver(events)
         inProgress.add(own)
         try {

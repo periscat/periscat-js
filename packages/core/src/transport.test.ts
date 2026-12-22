@@ -148,7 +148,8 @@ describe('sendBatch', () => {
 
   it.each([300, 400, 401, 403, 404, 413, 429])('makes a single attempt on %i', async (status) => {
     const { t, fetch, sleeps } = make(async () => reply(status))
-    expect(await sendBatch(t, events)).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    const limited = status === 429
+    expect(await sendBatch(t, events)).toEqual(limited ? { accepted: 0, rejected: 0, failed: 0, limited } : { accepted: 0, rejected: 0, failed: 2 })
     expect(fetch).toHaveBeenCalledTimes(1)
     expect(sleeps).toEqual([])
   })
@@ -338,21 +339,11 @@ describe('sendBatch', () => {
   })
 })
 
-describe('jitter', () => {
-  it('takes each retry wait at random between zero and its base', async () => {
-    vi.mocked(Math.random).mockReturnValueOnce(0.5).mockReturnValueOnce(0.25).mockReturnValueOnce(0)
-    const { t, sleeps } = make(async () => reply(503))
-    await sendBatch(t, events)
-    expect(sleeps).toEqual([500, 1000, 0])
-  })
-
-  it('also applies to the fixed wait of the server SDK', async () => {
-    vi.mocked(Math.random).mockReturnValue(0.5)
-    const { t, sleeps } = make(async () => reply(503), { waitMs: 200 })
-    await sendBatch(t, events, { retries: 1 })
-    expect(sleeps).toEqual([100])
-  })
-})
+const limitedReply = (retryAfter?: string) =>
+  new Response('', { status: 429, ...(retryAfter === undefined ? {} : { headers: { 'Retry-After': retryAfter } }) })
+const LIMITED = { accepted: 0, rejected: 0, failed: 0, limited: true }
+const NOW = Date.UTC(2026, 0, 1)
+const fixed = () => new Date(NOW)
 
 describe('rejected key', () => {
   it.each([401, 403])('after a %i nothing else is sent and onStop runs once', async (status) => {
@@ -382,5 +373,88 @@ describe('rejected key', () => {
     const { t, fetch } = make(async () => reply(503), { sleep: async () => void (t.gate.stopped = true) })
     await sendBatch(t, events)
     expect(fetch).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('429', () => {
+  const pause = async (retryAfter?: string) => {
+    const { t } = make(async () => limitedReply(retryAfter), { now: fixed })
+    expect(await sendBatch(t, events)).toEqual(LIMITED)
+    return t.gate.until! - NOW
+  }
+
+  it('honors Retry-After in seconds, plus jitter', async () => {
+    expect(await pause('30')).toBe(31_000)
+  })
+
+  it('honors Retry-After as an HTTP date', async () => {
+    expect(await pause(new Date(NOW + 45_000).toUTCString())).toBe(46_000)
+  })
+
+  it.each(['86400', new Date(NOW + 86_400_000).toUTCString()])('caps Retry-After %s at 5 minutes', async (value) => {
+    expect(await pause(value)).toBe(301_000)
+  })
+
+  it.each([undefined, 'soon', '-5', '0', new Date(NOW - 60_000).toUTCString()])(
+    'uses exponential backoff with full jitter when Retry-After is %s',
+    async (value) => {
+      vi.mocked(Math.random).mockReturnValue(0.5)
+      expect(await pause(value)).toBe(500)
+    },
+  )
+
+  it('doubles the backoff on each new 429, up to 5 minutes, and starts over after a 2xx', async () => {
+    let at = NOW
+    let status = 429
+    const { t } = make(async () => reply(status), { now: () => new Date(at) })
+    const next = async () => {
+      await sendBatch(t, events)
+      const wait = (t.gate.until ?? at) - at
+      at += wait
+      return wait
+    }
+    const waits = []
+    for (let i = 0; i < 11; i++) waits.push(await next())
+    expect(waits).toEqual([1000, 2000, 4000, 8000, 16_000, 32_000, 64_000, 128_000, 256_000, 300_000, 300_000])
+    status = 202
+    await next()
+    status = 429
+    expect(await next()).toBe(1000)
+  })
+
+  it('counts several 429 of the same moment as one step of the backoff', async () => {
+    const { t } = make(async () => reply(429), { now: fixed })
+    await Promise.all([sendBatch(t, events), sendBatch(t, events), sendBatch(t, events)])
+    expect(t.gate.until! - NOW).toBe(1000)
+  })
+
+  it('makes no request while the wait lasts, and sends again after it', async () => {
+    let at = NOW
+    let status = 429
+    const { t, fetch } = make(async () => (status === 429 ? limitedReply('10') : reply(202)), { now: () => new Date(at) })
+    await sendBatch(t, events)
+    status = 202
+    at += 10_000
+    expect(await sendBatch(t, events)).toEqual(LIMITED)
+    expect(fetch).toHaveBeenCalledTimes(1)
+    at += 1000
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('jitter', () => {
+  it('takes each retry wait at random between zero and its base', async () => {
+    vi.mocked(Math.random).mockReturnValueOnce(0.5).mockReturnValueOnce(0.25).mockReturnValueOnce(0)
+    const { t, sleeps } = make(async () => reply(503))
+    await sendBatch(t, events)
+    expect(sleeps).toEqual([500, 1000, 0])
+  })
+
+  it('also applies to the fixed wait of the server SDK', async () => {
+    vi.mocked(Math.random).mockReturnValue(0.5)
+    const { t, sleeps } = make(async () => reply(503), { waitMs: 200 })
+    await sendBatch(t, events, { retries: 1 })
+    expect(sleeps).toEqual([100])
   })
 })
