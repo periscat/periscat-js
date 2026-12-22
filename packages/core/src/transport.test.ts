@@ -369,6 +369,15 @@ describe('rejected key', () => {
     expect(await sendBatch(t, events)).toEqual({ accepted: 0, rejected: 0, failed: 2 })
   })
 
+  it('reports an accepted batch as accepted even if onStop throws', async () => {
+    const onStop = () => {
+      throw new Error('x')
+    }
+    const { t, fetch } = make(async () => reply(202, { control: { stop: true } }), { onStop })
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
   it('a retry that was waiting does not go out once another request got a 401', async () => {
     const { t, fetch } = make(async () => reply(503), { sleep: async () => void (t.gate.stopped = true) })
     await sendBatch(t, events)

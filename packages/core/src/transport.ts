@@ -111,7 +111,9 @@ export async function sendBatch(
         if (Number.isFinite(seconds)) t.gate.interval = Math.min(3600, Math.max(5, seconds)) * 1000
         if (!t.gate.stopped && (stop === true || res.status === 401 || res.status === 403)) {
           t.gate.stopped = true
-          t.onStop?.()
+          try {
+            t.onStop?.() // must not turn an answer into a network error
+          } catch {}
         }
         if (res.status >= 200 && res.status < 300) {
           t.gate.strikes = 0

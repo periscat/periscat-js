@@ -170,7 +170,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
   }
   transport.onStop = () => {
     drop()
-    warn('stopped by server')
+    warn('stopped')
   }
   const send = (): Promise<void> => {
     if (cycle) return cycle
