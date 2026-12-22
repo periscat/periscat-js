@@ -171,6 +171,8 @@ export function onSignOut() {
 
 Call `reset()` on sign-out. It forgets the user and the account, ends the session and creates a new anonymous identifier. Without it, later events keep carrying the previous user and account, and, if the anonymous identifier is stored in the browser, it stays the same for the next person who uses it. Events that were already waiting are sent with the data they had.
 
+On a public site, if you call `reset()` before consent is in effect, a later `setConsent(true)` on the same page load does not adopt the stored identifier or session (they belong to the previous person): it replaces them with the current ones. So do not call `reset()` when nobody signed out, or a returning visitor counts as a new one. This does not survive a reload: while consent is unknown the module does not touch storage, so a new load that then gets consent does adopt what is stored.
+
 Do not await the browser's `flush()` before a sign-out redirect: with the service down it can take over a minute (up to 4 attempts of 10 seconds and waits of 1, 4 and 16 seconds). Call `reset()` and redirect; what is pending is sent when the page is left.
 
 ### Route pattern
@@ -323,7 +325,7 @@ Create the client outside the handler so it is reused between invocations. `trac
 | `rejected` | Events the server answered it did not accept, for example one that is not in the catalog. |
 | `failed` | Events that could not be delivered and were dropped: network error, timeout, error response, or an event that could not be measured to build the batch. |
 
-Failed events are not retried on the next `flush()`. `timeoutMs` (2000 ms by default) is the total time of one `flush()`: it covers the first attempt, the 200 ms wait and the retry. After a network error, a 5xx or a 408 response it is retried once after 200 ms, only if there is time left inside that total. If there is more than one batch (up to 50 events or 200 KB each), they are sent in parallel and share that time. After a `flush()` with failed events, for the next 30 seconds each `flush()` makes a single attempt of at most 500 ms, with no retry; a `flush()` that delivers everything ends that state. The queue holds up to 1000 events; when it is full the oldest are dropped, and with `debug: true` a warning is printed once per fill.
+Failed events are not retried on the next `flush()`. `timeoutMs` (2000 ms by default) is the total time of one `flush()`: it covers the first attempt, the 200 ms wait and the retry. After a network error, a 5xx or a 408 response it is retried once after 200 ms, only if there is time left inside that total. If there is more than one batch (up to 50 events or 200 KB each), they are sent in parallel and share that time. After a normal `flush()` with failed events, for the next 30 seconds each `flush()` makes a single attempt of at most 500 ms, with no retry. Failures in that state do not extend the 30 seconds: once they pass, the next `flush()` gets the full time again, so a slow but healthy service recovers. A `flush()` that delivers everything ends that state earlier. The queue holds up to 1000 events; when it is full the oldest are dropped, and with `debug: true` a warning is printed once per fill.
 
 **Worst case with the service down:** the first `flush()` takes up to `timeoutMs` (2 seconds by default) and the following ones up to 500 ms for 30 seconds. Keep `timeoutMs`, and the time your function spends on `flush()`, below the Lambda function's timeout, leaving margin for whatever it does after the `flush()`.
 
