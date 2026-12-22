@@ -1,5 +1,19 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { cleanId, cleanProps, cleanText, isValidName, normalizePath } from './sanitize.ts'
+
+// The cost of the value checks is bounded by the text they are given, so the test looks at that and not at
+// a stopwatch: the longest string any regular expression was asked to test.
+function longestTested(run: () => void): number {
+  const spy = vi.spyOn(RegExp.prototype, 'test')
+  let lengths: number[]
+  try {
+    run()
+  } finally {
+    lengths = spy.mock.calls.map(([text]) => String(text).length)
+    spy.mockRestore()
+  }
+  return Math.max(...lengths)
+}
 
 test('isValidName', () => {
   expect(isValidName('venta_creada')).toBe(true)
@@ -47,9 +61,9 @@ test('normalizePath keeps short words, replaces long segments, never decodes out
   expect(normalizePath('/u/ana%40b.co%')).toBe('/u/:id')
 })
 test('cleanProps value checks are linear and cover the kept text', () => {
-  const t = Date.now()
-  expect(cleanProps({ a: 'a@'.repeat(50000), b: 'x'.repeat(100000) })).toEqual({ a: 'a@'.repeat(100), b: 'x'.repeat(200) })
-  expect(Date.now() - t).toBeLessThan(200)
+  let out: unknown
+  expect(longestTested(() => (out = cleanProps({ a: 'a@'.repeat(50000), b: 'x'.repeat(100000) })))).toBe(1000)
+  expect(out).toEqual({ a: 'a@'.repeat(100), b: 'x'.repeat(200) })
   expect(cleanProps({ a: 'x'.repeat(198) + 'a@b.co' })).toBeUndefined()
 })
 test('cleanProps drops JWTs anywhere in the text', () => {
@@ -62,18 +76,18 @@ test('cleanProps drops JWTs with a long first block and stays fast', () => {
   expect(cleanProps({ a: long })).toBeUndefined()
   expect(cleanProps({ a: 'x'.repeat(199) + long })).toBeUndefined()
   expect(cleanProps({ a: 'eyJhbGciOi.eyJzdWIi.c2ln' })).toBeUndefined()
-  const t = Date.now()
-  expect(cleanProps({ a: 'eyJ'.repeat(33334) })).toBeUndefined()
-  expect(Date.now() - t).toBeLessThan(200)
+  let out: unknown = 'unset'
+  expect(longestTested(() => (out = cleanProps({ a: 'eyJ'.repeat(33334) })))).toBe(1000)
+  expect(out).toBeUndefined()
 })
 
 test('cleanProps drops percent-encoded emails and stays linear', () => {
   expect(cleanProps({ a: 'user%40example.com' })).toBeUndefined()
   expect(cleanProps({ a: 'ask USER%40Example.COM now' })).toBeUndefined()
   expect(cleanProps({ a: '50%40off' })).toEqual({ a: '50%40off' })
-  const t = Date.now()
-  expect(Object.keys(cleanProps({ a: '%40'.repeat(200000), b: 'a%40'.repeat(100000) })!)).toEqual(['a', 'b']) // not emails: kept, and fast
-  expect(Date.now() - t).toBeLessThan(200)
+  let out: object = {}
+  expect(longestTested(() => (out = cleanProps({ a: '%40'.repeat(200000), b: 'a%40'.repeat(100000) })!))).toBeLessThanOrEqual(1000)
+  expect(Object.keys(out)).toEqual(['a', 'b']) // not emails: kept
 })
 test('cleanText applies the same filter and cut', () => {
   expect(cleanText('1.2.3', 64)).toBe('1.2.3')
