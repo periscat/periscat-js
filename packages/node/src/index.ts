@@ -4,9 +4,11 @@ import {
   cleanText,
   isValidName,
   normalizeHost,
+  pauseLeft,
   sendBatch,
   splitBatches,
   type Actor,
+  type Outcome,
   type PeriscatEvent,
   type Props,
   type SendResult,
@@ -41,7 +43,11 @@ export interface ServerEvent {
 
 export interface PeriscatNode {
   track(event: ServerEvent): void
-  /** Sends what is queued. Never rejects; failed events are dropped and counted in `failed`. */
+  /**
+   * Sends what is queued. Never rejects; failed events are dropped and counted in `failed`.
+   * While the service asks to wait (a 429 or a minimum interval) the events stay queued and are not counted in any
+   * field: they go out with a later flush, and are lost if the process ends or the function is not invoked again.
+   */
   flush(): Promise<SendResult>
 }
 
@@ -101,12 +107,19 @@ function build(options: NodeOptions): PeriscatNode {
     waitMs: RETRY_WAIT_MS, // the single retry waits a fixed time
     now: () => new Date(),
     timeoutMs: typeof timeout === 'number' && timeout > 0 ? Math.min(timeout, MAX_TIMER_MS) : TIMEOUT_MS,
+    gate: {},
   }
 
   let queue: PeriscatEvent[] = []
   let shortUntil = 0 // after a full flush with failures, flushes make one short attempt until this time
   let overflowed = false // the overflow warning is printed once per fill
   const inProgress = new Set<Promise<unknown>>()
+  let discarded = 0 // queued events dropped when the client was stopped, not yet counted by a flush
+  transport.onStop = () => {
+    discarded = queue.length
+    queue = []
+    warn('sending stopped: key rejected or stopped by the server')
+  }
 
   const make = (ev: object): PeriscatEvent | undefined => {
     const name = read(ev, 'name')
@@ -167,20 +180,26 @@ function build(options: NodeOptions): PeriscatNode {
     const budget = short ? Math.min(SHORT_MS, transport.timeoutMs) : transport.timeoutMs
     const t: Transport = { ...transport, timeoutMs: budget }
     const results = await Promise.all(
-      batches.map((b) => sendBatch(t, b, { retries: short ? 0 : 1, budgetMs: budget }).catch((): SendResult => ({ accepted: 0, rejected: 0, failed: b.length }))),
+      batches.map((b) => sendBatch(t, b, { retries: short ? 0 : 1, budgetMs: budget }).catch((): Outcome => ({ accepted: 0, rejected: 0, failed: b.length }))),
     )
     const batched = batches.reduce((n, b) => n + b.length, 0)
     // events that could not be batched were dropped by the planner: they count as failed
-    const total: SendResult = { accepted: 0, rejected: 0, failed: events.length - batched }
+    const total: SendResult = { accepted: 0, rejected: 0, failed: events.length - batched + discarded }
+    discarded = 0
     for (const r of results) {
       total.accepted += r.accepted
       total.rejected += r.rejected
       total.failed += r.failed
     }
+    // held back (429 or minimum interval): those events go back ahead of the newer ones, within the queue limit
+    const held = batches.filter((_, i) => results[i]!.limited).flat()
+    // unless the client was stopped meanwhile: then they are dropped like the rest of the queue
+    if (transport.gate.stopped) total.failed += held.length
+    else queue = held.concat(queue).slice(-QUEUE_MAX)
     // a short attempt that fails does not extend the window: a slow service would never get a full one again
     if (total.failed) {
       if (!short) shortUntil = Date.now() + SHORT_WINDOW_MS
-    } else if (events.length) shortUntil = 0
+    } else if (total.accepted + total.rejected) shortUntil = 0 // not when everything was held back
     if (total.failed) warn(`${total.failed} event(s) could not be delivered and were dropped`)
     return total
   }
@@ -188,6 +207,7 @@ function build(options: NodeOptions): PeriscatNode {
   return {
     track(event) {
       try {
+        if (transport.gate.stopped) return
         if (!event || typeof event !== 'object') return warn('event ignored')
         const e = make(event)
         if (!e) return warn('event ignored: invalid or reserved name')
@@ -204,9 +224,13 @@ function build(options: NodeOptions): PeriscatNode {
     async flush() {
       try {
         const earlier = [...inProgress]
-        const events = queue
-        queue = []
-        overflowed = false
+        let events: PeriscatEvent[] = []
+        // while a wait lasts (429 or minimum interval), the events stay queued
+        if (!pauseLeft(transport)) {
+          events = queue
+          queue = []
+          overflowed = false
+        }
         const own = deliver(events)
         inProgress.add(own)
         try {

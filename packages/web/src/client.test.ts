@@ -1009,3 +1009,271 @@ describe('events while a cancelled cycle waits to retry', () => {
     expect(s.sent().map((e) => e.name)).toContain('c_d')
   })
 })
+
+describe('rejected key (401, 403)', () => {
+  const rejected = (status: number) => async () => new Response('', { status })
+
+  it.each([401, 403])('after a %i it drops the queue and sends nothing else in this page', async (status) => {
+    const s = setup({ site: 'app' })
+    let release!: (r: Response) => void
+    s.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)))
+    s.client.track('a_b')
+    const first = s.client.flush()
+    s.client.track('c_d')
+    release(new Response('', { status }))
+    await first
+    s.client.track('e_f')
+    s.client.identify('usr_1')
+    s.client.setAccount('acc_1')
+    s.client.page()
+    for (let i = 0; i < 30; i++) s.client.track('g_h')
+    s.fire()
+    await expect(s.client.flush()).resolves.toBeUndefined()
+    s.client.flushOnExit()
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+    expect(s.timers.filter((x) => x.live)).toEqual([])
+  })
+
+  it('does not send the remaining batches of the cycle', async () => {
+    const s = setup({ site: 'app' })
+    let release!: (r: Response) => void
+    s.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)))
+    s.client.track('a_b')
+    const first = s.client.flush()
+    for (let i = 0; i < 120; i++) s.client.track('c_d')
+    release(new Response('{}', { status: 200 }))
+    s.fetchMock.mockImplementation(rejected(401))
+    await first
+    await s.client.flush()
+    expect(s.fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('a 401 on the exit send stops the client too', async () => {
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementation(rejected(401))
+    s.client.track('a_b')
+    s.client.flushOnExit()
+    await new Promise((r) => setTimeout(r, 0))
+    s.client.track('c_d')
+    await s.client.flush()
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('warns once with debug, without the key, and is silent without it', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const quiet = setup({ site: 'app' })
+    quiet.fetchMock.mockImplementation(rejected(403))
+    quiet.client.track('a_b')
+    await quiet.client.flush()
+    expect(warn).not.toHaveBeenCalled()
+    const s = setup({ site: 'app', debug: true })
+    s.fetchMock.mockImplementation(rejected(403))
+    for (let i = 0; i < 60; i++) s.client.track('a_b') // two exit requests, both rejected
+    s.client.flushOnExit()
+    await new Promise((r) => setTimeout(r, 0))
+    await s.client.flush()
+    expect(warn).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(KEY)
+    warn.mockRestore()
+  })
+})
+
+describe('429', () => {
+  const limited = async () => new Response('', { status: 429, headers: { 'Retry-After': '60' } })
+  const live = (s: ReturnType<typeof setup>) => s.timers.filter((x) => x.live).map((x) => x.ms)
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+
+  it('keeps the events, waits what Retry-After says and then sends the same ones', async () => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0)
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementationOnce(limited)
+    s.client.track('a_b')
+    await s.client.flush()
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+    expect(live(s)).toEqual([60_000])
+    for (let i = 0; i < 25; i++) s.client.track('c_d') // over the send threshold
+    await s.client.flush()
+    s.client.flushOnExit()
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+    expect(live(s)).toEqual([60_000])
+    s.tick(60_000)
+    s.fire()
+    await settle()
+    await s.client.flush()
+    const [first, ...rest] = s.bodies()
+    const again = rest.flatMap((b) => b.events.map((e: any) => e.id))
+    expect(again.slice(0, 2)).toEqual(first.events.map((e: any) => e.id))
+    expect(again).toHaveLength(27)
+    random.mockRestore()
+  })
+
+  it('keeps at most 200 events, the newest ones', async () => {
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementationOnce(limited)
+    s.client.track('a_b')
+    const p = s.client.flush()
+    for (let i = 0; i < 200; i++) s.client.track('c_d', { i })
+    await p
+    s.tick(400_000)
+    await s.client.flush()
+    const kept = s.bodies().slice(1).flatMap((b) => b.events)
+    expect(kept).toHaveLength(200)
+    expect(kept.at(-1).props).toEqual({ i: 199 })
+    expect(kept[0].props).toEqual({ i: 0 })
+  })
+
+  it('does not bring back events discarded by a consent withdrawal', async () => {
+    const s = setup({ consent: true })
+    let release!: (r: Response) => void
+    s.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)))
+    s.client.track('a_b')
+    const p = s.client.flush()
+    s.client.setConsent(false)
+    release(await limited())
+    await p
+    s.tick(400_000)
+    await s.client.flush()
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not repeat what an exit send already took', async () => {
+    const s = setup({ site: 'app' })
+    let release!: (r: Response) => void
+    s.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)))
+    s.client.track('a_b')
+    const p = s.client.flush()
+    s.client.flushOnExit()
+    release(await limited())
+    await p
+    s.tick(400_000)
+    await s.client.flush()
+    expect(s.fetchMock).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('server control', () => {
+  const answer = (control: object) => async () => new Response(JSON.stringify({ control }), { status: 200 })
+
+  it('stop drops the queue and nothing else is sent in this page', async () => {
+    const s = setup({ site: 'app' })
+    let release!: (r: Response) => void
+    s.fetchMock.mockImplementationOnce(() => new Promise<Response>((r) => (release = r)))
+    s.client.track('a_b')
+    const first = s.client.flush()
+    s.client.track('c_d')
+    release(await answer({ stop: true })())
+    await first
+    s.client.track('e_f')
+    await s.client.flush()
+    s.client.flushOnExit()
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+    expect(s.timers.filter((x) => x.live)).toEqual([])
+  })
+
+  it('minIntervalSeconds holds the events and sends them when it has passed', async () => {
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementationOnce(answer({ minIntervalSeconds: 60 }))
+    s.client.track('a_b')
+    await s.client.flush()
+    for (let i = 0; i < 25; i++) s.client.track('c_d')
+    s.tick(59_000)
+    await s.client.flush()
+    expect(s.fetchMock).toHaveBeenCalledTimes(1)
+    expect(s.timers.filter((x) => x.live).map((x) => x.ms)).toEqual([1000])
+    s.tick(1000)
+    await s.client.flush()
+    expect(s.sent().filter((e) => e.name === 'c_d')).toHaveLength(25)
+  })
+
+  it('sends one batch per interval and keeps the rest', async () => {
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementationOnce(answer({ minIntervalSeconds: 10 }))
+    s.client.track('a_b')
+    await s.client.flush()
+    for (let i = 0; i < 120; i++) s.client.track('c_d')
+    for (let i = 0; i < 3; i++) {
+      s.tick(10_000)
+      await s.client.flush()
+      expect(s.fetchMock).toHaveBeenCalledTimes(2 + i)
+    }
+    expect(s.sent().filter((e) => e.name === 'c_d')).toHaveLength(120)
+  })
+
+  it('the exit send takes one batch once an interval is set, and leaves the rest queued', async () => {
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementationOnce(answer({ minIntervalSeconds: 10 }))
+    s.client.track('a_b')
+    await s.client.flush()
+    for (let i = 0; i < 70; i++) s.client.track('c_d')
+    s.tick(10_000)
+    s.client.flushOnExit()
+    expect(s.fetchMock).toHaveBeenCalledTimes(2)
+    s.tick(10_000)
+    await s.client.flush()
+    expect(s.sent().filter((e) => e.name === 'c_d')).toHaveLength(70)
+  })
+})
+
+describe('429 without a readable Retry-After', () => {
+  it.each([0, 0.5])('never sends sooner than the 5 s cadence (jitter %d)', async (jitter) => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(jitter)
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementation(async () => new Response('', { status: 429 }))
+    for (let i = 0; i < 25; i++) s.client.track('a_b')
+    await s.client.flush()
+    for (let round = 1; round <= 4; round++) {
+      const waits = s.timers.filter((x) => x.live).map((x) => x.ms)
+      expect(waits).toHaveLength(1)
+      expect(waits[0]).toBeGreaterThanOrEqual(5000)
+      s.tick(4999)
+      s.client.track('c_d') // over the send threshold: still nothing before the wait ends
+      await s.client.flush()
+      expect(s.fetchMock).toHaveBeenCalledTimes(round)
+      s.tick(waits[0]!)
+      await s.client.flush()
+    }
+    random.mockRestore()
+  })
+})
+
+describe('exit send with a minimum interval', () => {
+  const interval = async () => new Response('{"control":{"minIntervalSeconds":60}}', { status: 200 })
+  const started = async () => {
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementationOnce(interval)
+    s.client.track('a_b')
+    await s.client.flush()
+    return s
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+
+  it('sends one batch inside the window, and only one for the two events of an unload', async () => {
+    const s = await started()
+    for (let i = 0; i < 70; i++) s.client.track('c_d')
+    s.client.flushOnExit() // visibilitychange
+    s.client.flushOnExit() // pagehide
+    expect(s.fetchMock).toHaveBeenCalledTimes(2)
+    expect(s.bodies()[1].events).toHaveLength(50)
+    expect(s.fetchMock.mock.calls[1]![1]!.keepalive).toBe(true)
+  })
+
+  it('allows another one the next time the page is hidden with new events', async () => {
+    const s = await started()
+    s.client.track('c_d')
+    s.client.flushOnExit()
+    await settle()
+    s.client.track('e_f')
+    s.client.flushOnExit()
+    expect(s.sent().map((e) => e.name)).toEqual(['session_started', 'a_b', 'c_d', 'e_f'])
+  })
+
+  it('does not send during a 429 wait', async () => {
+    const s = await started()
+    s.tick(60_000)
+    s.fetchMock.mockImplementationOnce(async () => new Response('', { status: 429, headers: { 'Retry-After': '30' } }))
+    s.client.track('c_d')
+    await s.client.flush()
+    s.client.flushOnExit()
+    expect(s.fetchMock).toHaveBeenCalledTimes(2)
+  })
+})

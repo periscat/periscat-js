@@ -44,9 +44,13 @@ export const periscat = createPeriscat({ key: 'psc_pub_your_key', site: 'public'
 periscat.track('quote_requested', { plan: 'pro', seats: 5 })
 ```
 
-With the default options, the module records `session_started` and a `page_viewed` on page load and on every route change (`pushState`, `replaceState` and the back button). Events are sent in batches: 5 seconds after the first waiting event arrives, or as soon as there are 20. When the page is closed or hidden, it tries to send the oldest pending events, up to 60 KB, with one `keepalive` request per batch and no retries. If a send fails because of a network or server error, it is retried up to 3 times, waiting 1, 4 and 16 seconds; each attempt waits up to 10 seconds.
+With the default options, the module records `session_started` and a `page_viewed` on page load and on every route change (`pushState`, `replaceState` and the back button). Events are sent in batches: 5 seconds after the first waiting event arrives, or as soon as there are 20. When the page is closed or hidden, it tries to send the oldest pending events, up to 60 KB, with one `keepalive` request per batch and no retries. If a send fails because of a network or server error, it is retried up to 3 times, after a random wait of up to 1, 4 and 16 seconds; each attempt waits up to 10 seconds.
 
 The browser queue holds up to 200 events; when it is full, the oldest are dropped. The events of a send that fails on its last retry are lost: they are not kept for later.
+
+If the service rejects the key (401 or 403), the client stops sending until the page is reloaded: it drops the queue and records no more events. If it answers 429, the events stay in the queue (with the same limit of 200) and no request goes out until the wait is over: the one `Retry-After` asks for plus up to 1 second, or, without that header, 5 seconds plus a random one whose ceiling doubles with each 429 in a row (so a 429 never makes it send more often than usual). The wait never exceeds about 5 minutes. While it lasts, `flush()` finishes without sending and the send on leaving the page is skipped. If the 429 answers that exit send itself, those events are lost.
+
+The service can also send orders in the body of any response, in the `control` field. With `stop: true` the client does the same as on a 401. With `minIntervalSeconds` it waits from then on at least that long between one request and the next (clamped to 5 to 3600 seconds): one batch of up to 50 events goes out per interval and the rest wait in the queue, with the same limit of 200. Within the interval `flush()` sends nothing, but hiding or closing the page does send one batch of up to 50 events even if the interval has not passed (not during a 429 wait); what exceeds that batch stays queued and is lost if the page closes. A missing or malformed body is ignored.
 
 Calling `createPeriscat` again with the same key and the same `host` (for example with hot reload or `React.StrictMode`) returns the same client: views and listeners are not duplicated.
 
@@ -173,7 +177,7 @@ Call `reset()` on sign-out. It forgets the user and the account, ends the sessio
 
 On a public site, if you call `reset()` while consent is still unknown (`consent` not set and no `setConsent` yet), `periscat_anon` and `periscat_session` are deleted (only deleted: not read or written), so that the next person does not get the previous one's identifier or session, not even after a redirect or a reload. Two consequences: another tab that does have consent sees the identifier missing and takes it as a withdrawal (it goes to memory and discards its queue); and if you call `reset()` when nobody signed out, a returning visitor counts as a new one.
 
-Do not await the browser's `flush()` before a sign-out redirect: with the service down it can take over a minute (up to 4 attempts of 10 seconds and waits of 1, 4 and 16 seconds). Call `reset()` and redirect; what is pending is sent when the page is left.
+Do not await the browser's `flush()` before a sign-out redirect: with the service down it can take over a minute (up to 4 attempts of 10 seconds and waits of up to 1, 4 and 16 seconds). Call `reset()` and redirect; what is pending is sent when the page is left.
 
 ### Route pattern
 
@@ -323,13 +327,17 @@ Create the client outside the handler so it is reused between invocations. `trac
 | --- | --- |
 | `accepted` | Events the server accepted. |
 | `rejected` | Events the server answered it did not accept, for example one that is not in the catalog. |
-| `failed` | Events that could not be delivered and were dropped: network error, timeout, error response, or an event that could not be measured to build the batch. |
+| `failed` | Events that could not be delivered and were dropped: network error, timeout, error response other than 429, or an event that could not be measured to build the batch. |
 
-Failed events are not retried on the next `flush()`. `timeoutMs` (2000 ms by default) is the total time of one `flush()`: it covers the first attempt, the 200 ms wait and the retry. After a network error, a 5xx or a 408 response it is retried once after 200 ms, only if there is time left inside that total. If there is more than one batch (up to 50 events or 200 KB each), they are sent in parallel and share that time. After a normal `flush()` with failed events, for the next 30 seconds each `flush()` makes a single attempt of at most 500 ms, with no retry. Failures in that state do not extend the 30 seconds: once they pass, the next `flush()` gets the full time again, so a slow but healthy service recovers. A `flush()` that delivers everything ends that state earlier. The queue holds up to 1000 events; when it is full the oldest are dropped, and with `debug: true` a warning is printed once per fill.
+Failed events are not retried on the next `flush()`. `timeoutMs` (2000 ms by default) is the total time of one `flush()`: it covers the first attempt, the wait (random, up to 200 ms) and the retry. After a network error, a 5xx or a 408 response it is retried once after that wait, only if there is time left inside that total. If there is more than one batch (up to 50 events or 200 KB each), they are sent in parallel and share that time. After a normal `flush()` with failed events, for the next 30 seconds each `flush()` makes a single attempt of at most 500 ms, with no retry. Failures in that state do not extend the 30 seconds: once they pass, the next `flush()` gets the full time again, so a slow but healthy service recovers. A `flush()` that delivers everything ends that state earlier. The queue holds up to 1000 events; when it is full the oldest are dropped, and with `debug: true` a warning is printed once per fill.
 
 **Worst case with the service down:** the first `flush()` takes up to `timeoutMs` (2 seconds by default) and the following ones up to 500 ms for 30 seconds. While the service stays down, a `flush()` that takes up to the full `timeoutMs` happens again once every 30 seconds. Keep `timeoutMs`, and the time your function spends on `flush()`, below the Lambda function's timeout, leaving margin for whatever it does after the `flush()`.
 
 Options: `key`, `host`, `appVersion` and `debug` mean the same as in the browser. `timeoutMs` exists only on the server; the browser waits up to 10 seconds per attempt and this cannot be changed. With `debug: true`, an invalid `userId`, `accountId` or `id` prints a warning without the value. `actor: 'system'` marks events that no person did directly (scheduled jobs, webhooks); the default is `'user'`.
+
+**Rejected key and limits.** After a 401 or 403 the client stops for the rest of the process: it drops the queue (the dropped events count in `failed` of that `flush()`), `track` records nothing and nothing else is sent. After a 429, the events of that send stay in the queue (with the same limit of 1000, the oldest dropped first) and count neither as delivered nor as failed; until the wait is over (`Retry-After` plus up to 1 second, or a random wait that grows with each 429 in a row, never more than about 5 minutes), `flush()` returns zeros without sending. The module sets no timers: they go out with the first `flush()` after the wait. If the process ends or the function is not invoked again before that, they are lost.
+
+**The `control` field.** In the body of any response, `control.stop: true` stops the client like a 401, and `control.minIntervalSeconds` (clamped to 5 to 3600) sets the minimum time between requests from then on: a `flush()` sends one batch of up to 50 events and leaves the rest queued, and before the interval has passed it returns zeros. Requests that had already left together are not affected. A missing or malformed body is ignored.
 
 ### Retrying without duplicates
 

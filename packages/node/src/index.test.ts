@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPeriscat, type PeriscatNode, type NodeOptions, type ServerEvent } from './index.ts'
 
 const KEY = 'psc_sec_test'
@@ -20,6 +20,8 @@ interface Hit {
 type Handler = (hit: Hit, res: ServerResponse, n: number) => void
 
 const servers: Server[] = []
+// jitter at its upper bound, so the retry waits are exact
+beforeEach(() => void vi.spyOn(Math, 'random').mockReturnValue(1))
 afterEach(() => {
   for (const s of servers.splice(0)) {
     s.closeAllConnections()
@@ -552,6 +554,164 @@ describe('failures', () => {
     expect((await flushOne(createPeriscat({ key: KEY, timeoutMs: 100 }))).ms).toBe(100)
     expect((await flushOne(createPeriscat({ key: KEY, timeoutMs: -5 }))).ms).toBe(2000)
     expect(calls.map((c) => c.abortedAfter)).toEqual([100, 2000])
+  })
+})
+
+describe('rejected key (401, 403)', () => {
+  it.each([401, 403])('after a %i it drops the queue and makes no more requests', async (status) => {
+    let release!: (r: Response) => void
+    const fetch = vi.fn(() => new Promise<Response>((r) => (release = r)))
+    vi.stubGlobal('fetch', fetch)
+    const node = createPeriscat({ key: KEY })
+    node.track({ name: 'a_b' })
+    const first = node.flush()
+    node.track({ name: 'c_d' }) // queued while the first request is out
+    release(new Response('', { status }))
+    expect(await first).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(() => node.track({ name: 'e_f' })).not.toThrow()
+    expect(await node.flush()).toEqual(ZERO)
+    expect(fetch).toHaveBeenCalledTimes(1)
+  })
+
+  it('warns once with debug, without the key', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.stubGlobal('fetch', async () => new Response('', { status: 401 }))
+    const node = createPeriscat({ key: KEY, debug: true })
+    for (let i = 0; i < 120; i++) node.track({ name: 'a_b' }) // three requests, all rejected
+    await node.flush()
+    node.track({ name: 'a_b' })
+    await node.flush()
+    const lines = warn.mock.calls.map((c) => String(c[0]))
+    expect(lines.filter((l) => /sending stopped/.test(l))).toHaveLength(1)
+    expect(JSON.stringify(lines)).not.toContain(KEY)
+  })
+})
+
+describe('429', () => {
+  const answer = (status: number, events: number, headers: Record<string, string> = {}) =>
+    new Response(JSON.stringify({ accepted: events, rejected: [] }), { status, headers })
+
+  it('keeps the events, makes no request during Retry-After and then sends them', async () => {
+    vi.useFakeTimers()
+    const sent: string[][] = []
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => {
+      const ids = JSON.parse(String(init.body)).events.map((e: any) => e.id)
+      sent.push(ids)
+      return answer(sent.length === 1 ? 429 : 202, ids.length, { 'Retry-After': '10' })
+    })
+    const node = createPeriscat({ key: KEY })
+    node.track({ name: 'a_b', id: 'one' })
+    expect(await node.flush()).toEqual(ZERO)
+    expect(vi.getTimerCount()).toBe(0)
+    node.track({ name: 'a_b', id: 'two' })
+    expect(await node.flush()).toEqual(ZERO)
+    expect(sent).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(await node.flush()).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+    expect(sent[1]).toEqual(['one', 'two'])
+  })
+
+  it('keeps at most 1000 events, the newest ones', async () => {
+    vi.useFakeTimers()
+    let status = 429
+    const sent: string[] = []
+    let release!: () => void
+    const held = new Promise<void>((r) => (release = r))
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => {
+      const events = JSON.parse(String(init.body)).events
+      if (status === 429) await held
+      else sent.push(...events.map((e: any) => e.id))
+      return answer(status, events.length)
+    })
+    const node = createPeriscat({ key: KEY })
+    for (let i = 0; i < 100; i++) node.track({ name: 'a_b', id: 'old' + i })
+    const first = node.flush()
+    for (let i = 0; i < 950; i++) node.track({ name: 'a_b', id: 'new' + i })
+    release()
+    await first
+    status = 202
+    await vi.advanceTimersByTimeAsync(2000)
+    expect((await node.flush()).accepted).toBe(1000)
+    expect([sent[0], sent[49], sent[50], sent.at(-1)]).toEqual(['old50', 'old99', 'new0', 'new949'])
+  })
+
+  it('a flush with everything held back does not end the short mode', async () => {
+    // 1: down (two attempts). 2: the short attempt of the next flush gets a 429. Then silence.
+    const calls = fakeService((n) => (n <= 2 ? { status: 503 } : n === 3 ? { status: 429 } : undefined))
+    const node = createPeriscat({ key: KEY })
+    await flushOne(node)
+    await flushOne(node)
+    expect((await flushOne(node)).ms).toBe(500)
+    expect(calls).toHaveLength(4)
+  })
+
+  it('does not put the client in the short mode', async () => {
+    const calls = fakeService((n) => (n === 1 ? { status: 429 } : undefined))
+    const node = createPeriscat({ key: KEY })
+    await flushOne(node)
+    expect((await flushOne(node)).ms).toBe(2000)
+    expect(calls).toHaveLength(2)
+  })
+})
+
+describe('server control', () => {
+  const service = (control: object) => {
+    vi.useFakeTimers()
+    const sent: string[][] = []
+    vi.stubGlobal('fetch', async (_u: string, init: RequestInit) => {
+      const ids = JSON.parse(String(init.body)).events.map((e: any) => e.id)
+      sent.push(ids)
+      return new Response(JSON.stringify({ accepted: ids.length, rejected: [], ...(sent.length === 1 && { control }) }), { status: 202 })
+    })
+    return sent
+  }
+
+  it('stop drops the queue and makes no more requests', async () => {
+    const sent = service({ stop: true })
+    const node = createPeriscat({ key: KEY })
+    node.track({ name: 'a_b' })
+    const first = node.flush()
+    node.track({ name: 'c_d' })
+    expect(await first).toEqual({ accepted: 1, rejected: 0, failed: 1 })
+    node.track({ name: 'e_f' })
+    expect(await node.flush()).toEqual(ZERO)
+    expect(sent).toHaveLength(1)
+  })
+
+  it('does not queue again what was held back when the client is stopped meanwhile', async () => {
+    let calls = 0
+    vi.stubGlobal('fetch', async () =>
+      ++calls === 1
+        ? new Response('{"accepted":1,"rejected":[],"control":{"minIntervalSeconds":5}}', { status: 202 })
+        : new Response('', { status: 401 }),
+    )
+    vi.useFakeTimers()
+    const node = createPeriscat({ key: KEY })
+    node.track({ name: 'a_b' })
+    await node.flush()
+    for (let i = 0; i < 70; i++) node.track({ name: 'a_b' })
+    await vi.advanceTimersByTimeAsync(5000)
+    // two batches: the first gets the 401, the second is held by the interval
+    expect(await node.flush()).toEqual({ accepted: 0, rejected: 0, failed: 70 })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(await node.flush()).toEqual(ZERO)
+    expect(calls).toBe(2)
+  })
+
+  it('minIntervalSeconds keeps the events queued and then sends one batch per interval', async () => {
+    const sent = service({ minIntervalSeconds: 20 })
+    const node = createPeriscat({ key: KEY })
+    node.track({ name: 'a_b' })
+    await node.flush()
+    for (let i = 0; i < 70; i++) node.track({ name: 'a_b', id: 'e' + i })
+    expect(await node.flush()).toEqual(ZERO)
+    expect(sent).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(await node.flush()).toEqual({ accepted: 50, rejected: 0, failed: 0 })
+    expect(await node.flush()).toEqual(ZERO)
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(await node.flush()).toEqual({ accepted: 20, rejected: 0, failed: 0 })
+    expect(sent.slice(1).flat()).toEqual(Array.from({ length: 70 }, (_, i) => 'e' + i))
   })
 })
 

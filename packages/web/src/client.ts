@@ -5,6 +5,7 @@ import {
   isValidName,
   normalizeHost,
   normalizePath,
+  pauseLeft,
   sendBatch,
   splitBatches,
   type PeriscatEvent,
@@ -87,11 +88,11 @@ function build(o: WebOptions, env: ClientEnv): Client {
   const site: Site = o.site === 'app' ? 'app' : 'public'
   const key = o.key
   if (typeof key !== 'string' || !key.startsWith('psc_pub_')) {
-    warn(typeof key === 'string' && key.startsWith('psc_sec_') ? 'secret keys must not be used in the browser' : 'missing or invalid key')
+    warn(typeof key === 'string' && key.startsWith('psc_sec_') ? 'secret key in the browser' : 'invalid key')
     return NOOP
   }
   if (site === 'public' && env.privacySignal) {
-    warn('privacy signal detected, disabled')
+    warn('privacy signal, disabled')
     return NOOP
   }
   const appVersion = cleanText(o.appVersion, 64)
@@ -105,6 +106,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     now: () => new Date(env.now()),
     timeoutMs: 10_000,
     sdk: SDK,
+    gate: {},
   }
   const identity = createIdentity({ site, consent: typeof o.consent === 'boolean' ? o.consent : undefined, ...(env.storage && { storage: env.storage }), uuid: env.uuid, now: env.now })
 
@@ -123,6 +125,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
   let lastPath: string | undefined
   let consented = o.consent === true // public site: a stored identifier is in effect
   let withdrawals = 0 // bumped when consent is withdrawn; sends started earlier stop
+  let left = false // an exit send went out under a minimum interval and nothing was recorded since
 
   const pattern = (given?: string): string => {
     let p = given
@@ -152,17 +155,33 @@ function build(o: WebOptions, env: ClientEnv): Client {
     return e
   }
 
-  const arm = () => {
+  const arm = (ms = DELAY) => {
     cancel ??= env.setTimer(() => {
       cancel = undefined
       void send()
-    }, DELAY)
+    }, ms)
+  }
+  const drop = () => {
+    queue = []
+    flight = []
+    exited.clear()
+    cancel?.()
+    cancel = undefined
+  }
+  transport.onStop = () => {
+    drop()
+    warn('stopped: key or server')
   }
   const send = (): Promise<void> => {
     if (cycle) return cycle
     cancel?.()
     cancel = undefined
     if (!queue.length) return Promise.resolve()
+    const wait = pauseLeft(transport)
+    if (wait) {
+      arm(wait)
+      return Promise.resolve()
+    }
     flight = queue
     queue = []
     const events = flight.map((x) => x.e)
@@ -172,7 +191,11 @@ function build(o: WebOptions, env: ClientEnv): Client {
       try {
         for (const g of splitBatches(events, 200_000, BATCH_MAX)) {
           if (cancelled()) break
-          await sendBatch(transport, g, { cancelled })
+          if ((await sendBatch(transport, g, { cancelled })).limited) {
+            // a 429: what was not sent waits in the queue, unless consent was withdrawn meanwhile
+            if (!cancelled()) queue = flight.filter((x) => !exited.has(x.e.id)).concat(queue).slice(-QUEUE_MAX)
+            break
+          }
           const done = new Set(g)
           flight = flight.filter((x) => !done.has(x.e))
         }
@@ -183,10 +206,12 @@ function build(o: WebOptions, env: ClientEnv): Client {
       exited.clear()
       cycle = undefined
       if (queue.length >= SEND_AT) void send()
-      else if (queue.length) arm()
+      else if (queue.length) arm(pauseLeft(transport) || DELAY)
     }))
   }
   const enqueue = (...events: PeriscatEvent[]) => {
+    if (transport.gate.stopped) return
+    left = false
     for (const e of events) queue.push({ e, user: userEpoch, acct: acctEpoch })
     if (queue.length > QUEUE_MAX) queue.splice(0, queue.length - QUEUE_MAX)
     if (queue.length >= SEND_AT) void send()
@@ -199,11 +224,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     withdrawals++
     if (carrier && [...queue, ...flight].some((x) => x.e === carrier!.e)) accountName = carrier.n
     carrier = undefined
-    queue = []
-    flight = []
-    exited.clear()
-    cancel?.()
-    cancel = undefined
+    drop()
   }
   const emit = (name: string, path: string, props?: Props) => {
     if (identity.sync()) withdraw()
@@ -225,7 +246,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     identify(raw) {
       const id = cleanId(raw)
       if (!id) {
-        warn('invalid user id ignored')
+        warn('invalid user id')
         if (userId) reset() // never let later events go to the previous person
         return
       }
@@ -243,7 +264,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     setAccount(raw, name) {
       const id = cleanId(raw)
       if (!id) {
-        warn('invalid account id ignored')
+        warn('invalid account id')
         if (accountId) acctEpoch++
         accountId = accountName = carrier = undefined
         return
@@ -291,6 +312,9 @@ function build(o: WebOptions, env: ClientEnv): Client {
       await send()
     },
     flushOnExit() {
+      // pagehide and visibilitychange both fire on unload: under a minimum interval, one batch for the two
+      if (left || transport.gate.stopped || pauseLeft(transport, true)) return
+      left = !!transport.gate.interval
       const pending = [...flight.filter((x) => !exited.has(x.e.id)), ...queue]
       const enc = new TextEncoder()
       const chosen: { x: Entry; size: number }[] = []
@@ -298,7 +322,8 @@ function build(o: WebOptions, env: ClientEnv): Client {
       for (const x of pending) {
         const size = enc.encode(JSON.stringify(x.e)).length + 1
         const head = chosen.length % BATCH_MAX ? 0 : ENVELOPE
-        if (bytes + size + head > EXIT_BYTES) break
+        // with a minimum interval only one request leaves
+        if (bytes + size + head > EXIT_BYTES || (transport.gate.interval && chosen.length === BATCH_MAX)) break
         bytes += size + head
         chosen.push({ x, size })
       }
