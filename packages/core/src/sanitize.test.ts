@@ -86,7 +86,8 @@ test('cleanProps drops percent-encoded emails and stays linear', () => {
   expect(cleanProps({ a: 'ask USER%40Example.COM now' })).toBeUndefined()
   expect(cleanProps({ a: '50%40off' })).toEqual({ a: '50%40off' })
   let out: object = {}
-  expect(longestTested(() => (out = cleanProps({ a: '%40'.repeat(200000), b: 'a%40'.repeat(100000) })!))).toBeLessThanOrEqual(1000)
+  const longest = longestTested(() => (out = cleanProps({ a: '%40'.repeat(200000), b: 'a%40'.repeat(100000) })!))
+  expect(longest).toBe(1000) // the values were checked, not only the one-letter keys, and only their first 1000 chars
   expect(Object.keys(out)).toEqual(['a', 'b']) // not emails: kept
 })
 test('cleanText applies the same filter and cut', () => {
