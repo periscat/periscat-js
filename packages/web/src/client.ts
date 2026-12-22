@@ -125,6 +125,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
   let lastPath: string | undefined
   let consented = o.consent === true // public site: a stored identifier is in effect
   let withdrawals = 0 // bumped when consent is withdrawn; sends started earlier stop
+  let left = false // an exit send went out under a minimum interval and nothing was recorded since
 
   const pattern = (given?: string): string => {
     let p = given
@@ -210,6 +211,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
   }
   const enqueue = (...events: PeriscatEvent[]) => {
     if (transport.gate.stopped) return
+    left = false
     for (const e of events) queue.push({ e, user: userEpoch, acct: acctEpoch })
     if (queue.length > QUEUE_MAX) queue.splice(0, queue.length - QUEUE_MAX)
     if (queue.length >= SEND_AT) void send()
@@ -310,7 +312,9 @@ function build(o: WebOptions, env: ClientEnv): Client {
       await send()
     },
     flushOnExit() {
-      if (transport.gate.stopped || pauseLeft(transport)) return
+      // pagehide and visibilitychange both fire on unload: under a minimum interval, one batch for the two
+      if (left || transport.gate.stopped || pauseLeft(transport, true)) return
+      left = !!transport.gate.interval
       const pending = [...flight.filter((x) => !exited.has(x.e.id)), ...queue]
       const enc = new TextEncoder()
       const chosen: { x: Entry; size: number }[] = []
@@ -318,7 +322,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
       for (const x of pending) {
         const size = enc.encode(JSON.stringify(x.e)).length + 1
         const head = chosen.length % BATCH_MAX ? 0 : ENVELOPE
-        // with a minimum interval only one request may leave now
+        // with a minimum interval only one request leaves
         if (bytes + size + head > EXIT_BYTES || (transport.gate.interval && chosen.length === BATCH_MAX)) break
         bytes += size + head
         chosen.push({ x, size })

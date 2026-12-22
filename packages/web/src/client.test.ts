@@ -1178,7 +1178,6 @@ describe('server control', () => {
     for (let i = 0; i < 25; i++) s.client.track('c_d')
     s.tick(59_000)
     await s.client.flush()
-    s.client.flushOnExit()
     expect(s.fetchMock).toHaveBeenCalledTimes(1)
     expect(s.timers.filter((x) => x.live).map((x) => x.ms)).toEqual([1000])
     s.tick(1000)
@@ -1234,5 +1233,47 @@ describe('429 without a readable Retry-After', () => {
       await s.client.flush()
     }
     random.mockRestore()
+  })
+})
+
+describe('exit send with a minimum interval', () => {
+  const interval = async () => new Response('{"control":{"minIntervalSeconds":60}}', { status: 200 })
+  const started = async () => {
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementationOnce(interval)
+    s.client.track('a_b')
+    await s.client.flush()
+    return s
+  }
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+
+  it('sends one batch inside the window, and only one for the two events of an unload', async () => {
+    const s = await started()
+    for (let i = 0; i < 70; i++) s.client.track('c_d')
+    s.client.flushOnExit() // visibilitychange
+    s.client.flushOnExit() // pagehide
+    expect(s.fetchMock).toHaveBeenCalledTimes(2)
+    expect(s.bodies()[1].events).toHaveLength(50)
+    expect(s.fetchMock.mock.calls[1]![1]!.keepalive).toBe(true)
+  })
+
+  it('allows another one the next time the page is hidden with new events', async () => {
+    const s = await started()
+    s.client.track('c_d')
+    s.client.flushOnExit()
+    await settle()
+    s.client.track('e_f')
+    s.client.flushOnExit()
+    expect(s.sent().map((e) => e.name)).toEqual(['session_started', 'a_b', 'c_d', 'e_f'])
+  })
+
+  it('does not send during a 429 wait', async () => {
+    const s = await started()
+    s.tick(60_000)
+    s.fetchMock.mockImplementationOnce(async () => new Response('', { status: 429, headers: { 'Retry-After': '30' } }))
+    s.client.track('c_d')
+    await s.client.flush()
+    s.client.flushOnExit()
+    expect(s.fetchMock).toHaveBeenCalledTimes(2)
   })
 })

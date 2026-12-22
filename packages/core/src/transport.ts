@@ -37,10 +37,10 @@ export interface Transport {
 const DELAYS = [1000, 4000, 16000]
 const MAX_PAUSE = 300_000
 
-/** How long requests are still held back (429 or minimum interval), in ms. */
-export function pauseLeft(t: Transport): number {
+/** How long requests are still held back (429 or minimum interval), in ms. The exit send of a page skips the interval. */
+export function pauseLeft(t: Transport, exit?: boolean): number {
   const g = t.gate
-  const at = Math.max(g.until ?? 0, g.interval ? g.last! + g.interval : 0)
+  const at = Math.max(g.until ?? 0, !exit && g.interval ? g.last! + g.interval : 0)
   return at ? Math.max(0, at - t.now().getTime()) : 0
 }
 
@@ -79,7 +79,7 @@ export async function sendBatch(
         await t.sleep(wait)
       }
       if (t.gate.stopped || opts.cancelled?.()) return failed
-      if (pauseLeft(t)) return limited
+      if (pauseLeft(t, opts.keepalive)) return limited // keepalive: the exit send
       const at = t.now()
       t.gate.last = at.getTime()
       const batch: Batch = { v: 1, sentAt: at.toISOString(), sdk: t.sdk, events }

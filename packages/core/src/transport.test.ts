@@ -513,6 +513,21 @@ describe('server control', () => {
     expect(pauseLeft(t)).toBe(seconds * 1000)
   })
 
+  it('lets the exit send (keepalive) through the interval, but not through a 429 wait or a stop', async () => {
+    const { t, fetch } = make(async () => reply(202, { control: { minIntervalSeconds: 60 } }), { now: () => new Date(NOW) })
+    await sendBatch(t, events)
+    expect(pauseLeft(t, true)).toBe(0)
+    await sendBatch(t, events, { keepalive: true, retries: 0 })
+    expect(fetch).toHaveBeenCalledTimes(2)
+    t.gate.until = NOW + 1000
+    expect(pauseLeft(t, true)).toBe(1000)
+    await sendBatch(t, events, { keepalive: true, retries: 0 })
+    t.gate.until = 0
+    t.gate.stopped = true
+    await sendBatch(t, events, { keepalive: true, retries: 0 })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
   it('keeps the interval when a later response has no control', async () => {
     let at = NOW
     let n = 0
