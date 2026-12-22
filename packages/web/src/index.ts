@@ -47,7 +47,7 @@ export function createPeriscat(options: WebOptions): PeriscatWeb {
     const known = instances.get(id)
     if (known) {
       if (options.debug === true && SETTINGS.some((k) => (k === 'site' ? known.options.site === 'app' !== (options.site === 'app') : known.options[k] !== options[k])))
-        console.warn('[periscat] createPeriscat was called again with the same key and host but other options; the first client is kept and the new options are ignored')
+        console.warn('[periscat] already created for this key and host, new options ignored')
       return known.client
     }
     const client = createClient(options, env)

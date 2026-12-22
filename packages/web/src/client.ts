@@ -88,11 +88,11 @@ function build(o: WebOptions, env: ClientEnv): Client {
   const site: Site = o.site === 'app' ? 'app' : 'public'
   const key = o.key
   if (typeof key !== 'string' || !key.startsWith('psc_pub_')) {
-    warn(typeof key === 'string' && key.startsWith('psc_sec_') ? 'secret keys must not be used in the browser' : 'missing or invalid key')
+    warn(typeof key === 'string' && key.startsWith('psc_sec_') ? 'secret key in the browser' : 'invalid key')
     return NOOP
   }
   if (site === 'public' && env.privacySignal) {
-    warn('privacy signal detected, disabled')
+    warn('privacy signal, disabled')
     return NOOP
   }
   const appVersion = cleanText(o.appVersion, 64)
@@ -244,7 +244,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     identify(raw) {
       const id = cleanId(raw)
       if (!id) {
-        warn('invalid user id ignored')
+        warn('invalid user id')
         if (userId) reset() // never let later events go to the previous person
         return
       }
@@ -262,7 +262,7 @@ function build(o: WebOptions, env: ClientEnv): Client {
     setAccount(raw, name) {
       const id = cleanId(raw)
       if (!id) {
-        warn('invalid account id ignored')
+        warn('invalid account id')
         if (accountId) acctEpoch++
         accountId = accountName = carrier = undefined
         return
