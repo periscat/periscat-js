@@ -49,12 +49,12 @@ function tarball(file: string, files: Record<string, string>) {
 }
 
 /** A working directory with the downloaded artifact in release/ and an `npm` that only records what it gets. */
-function artifact(extra: string[] = [], omit: string[] = []) {
+function artifact(extra: string[] = [], omit: string[] = [], inner: Record<string, object> = {}) {
   const dir = temp()
   mkdirSync(join(dir, 'release'))
   for (const name of TARBALLS.filter((n) => !omit.includes(n))) {
     const [, pkg] = name.split('-')
-    tarball(join(dir, 'release', name), { 'package.json': JSON.stringify({ name: `@periscat/${pkg}`, version: '0.1.0' }) })
+    tarball(join(dir, 'release', name), { 'package.json': JSON.stringify({ name: `@periscat/${pkg}`, version: '0.1.0', ...inner[pkg!] }) })
   }
   for (const name of extra) {
     if (name.endsWith('/')) mkdirSync(join(dir, 'release', name))
@@ -119,6 +119,20 @@ describe('publishing', { timeout: 60_000 }, () => {
     ['a missing tarball', [], [TARBALLS[1]!]],
   ])('publish-release.sh publishes nothing with %s in the artifact', (_n, extra, omit) => {
     const dir = artifact(extra, omit)
+    const out = run(dir, 'publish-release.sh', 'release', '0.1.0')
+    expect(out.status, out.stdout + out.stderr).toBe(1)
+    expect(out.stdout).toContain('::error::')
+    expect(lines(join(dir, 'npm-calls'))).toEqual([])
+  })
+})
+
+describe('publishing what is inside', { timeout: 60_000 }, () => {
+  it.each([
+    ['another package name', { web: { name: '@periscat/other' } }],
+    ['the two names swapped', { web: { name: '@periscat/node' }, node: { name: '@periscat/web' } }],
+    ['another version in the second one', { node: { version: '0.1.1' } }],
+  ])('publish-release.sh publishes nothing with %s inside a tarball', (_n, inner) => {
+    const dir = artifact([], [], inner)
     const out = run(dir, 'publish-release.sh', 'release', '0.1.0')
     expect(out.status, out.stdout + out.stderr).toBe(1)
     expect(out.stdout).toContain('::error::')
