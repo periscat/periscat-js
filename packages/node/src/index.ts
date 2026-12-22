@@ -188,7 +188,10 @@ function build(options: NodeOptions): PeriscatNode {
       total.failed += r.failed
     }
     // held back (429 or minimum interval): those events go back ahead of the newer ones, within the queue limit
-    queue = batches.filter((_, i) => results[i]!.limited).flat().concat(queue).slice(-QUEUE_MAX)
+    const held = batches.filter((_, i) => results[i]!.limited).flat()
+    // unless the client was stopped meanwhile: then they are dropped like the rest of the queue
+    if (transport.gate.stopped) total.failed += held.length
+    else queue = held.concat(queue).slice(-QUEUE_MAX)
     // a short attempt that fails does not extend the window: a slow service would never get a full one again
     if (total.failed) {
       if (!short) shortUntil = Date.now() + SHORT_WINDOW_MS

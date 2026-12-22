@@ -668,6 +668,26 @@ describe('server control', () => {
     expect(sent).toHaveLength(1)
   })
 
+  it('does not queue again what was held back when the client is stopped meanwhile', async () => {
+    let calls = 0
+    vi.stubGlobal('fetch', async () =>
+      ++calls === 1
+        ? new Response('{"accepted":1,"rejected":[],"control":{"minIntervalSeconds":5}}', { status: 202 })
+        : new Response('', { status: 401 }),
+    )
+    vi.useFakeTimers()
+    const node = createPeriscat({ key: KEY })
+    node.track({ name: 'a_b' })
+    await node.flush()
+    for (let i = 0; i < 70; i++) node.track({ name: 'a_b' })
+    await vi.advanceTimersByTimeAsync(5000)
+    // two batches: the first gets the 401, the second is held by the interval
+    expect(await node.flush()).toEqual({ accepted: 0, rejected: 0, failed: 70 })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(await node.flush()).toEqual(ZERO)
+    expect(calls).toBe(2)
+  })
+
   it('minIntervalSeconds keeps the events queued and then sends one batch per interval', async () => {
     const sent = service({ minIntervalSeconds: 20 })
     const node = createPeriscat({ key: KEY })
