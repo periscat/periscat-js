@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Periscat e2e</title>
+    <meta name="referrer" content="unsafe-url" />
+  </head>
+  <body>
+    <button id="click" type="button">Click</button>
+    <output id="count">0</output>
+    <script type="module">
+      import { createPeriscat } from '/periscat.js'
+      const params = new URLSearchParams(location.search)
+      const options = { key: 'psc_pub_e2e', host: params.get('host') }
+      if (params.get('hash')) {
+        // a hash router: the pathname never changes, the route is after the "#"
+        const patterns = ['/ventas/:id', '/ventas']
+        options.routePattern = () => {
+          const route = location.hash.slice(1)
+          return patterns.find((p) => new RegExp('^' + p.replace(/:\w+/g, '[^/]+') + '$').test(route))
+        }
+      }
+      window.periscat = createPeriscat(options)
+      if (params.get('twice')) window.periscat2 = createPeriscat(options)
+      let n = 0
+      document.getElementById('click').addEventListener('click', () => {
+        document.getElementById('count').textContent = String(++n)
+      })
+      window.ready = true
+    </script>
+  </body>
+</html>

@@ -1,0 +1,48 @@
+{
+  "name": "@periscat/web",
+  "version": "0.1.0",
+  "description": "Browser SDK for Periscat usage analytics. Page views, sessions and custom events, no dependencies, under 5 KB gzipped.",
+  "keywords": [
+    "periscat",
+    "analytics",
+    "usage-analytics",
+    "product-analytics",
+    "events",
+    "browser",
+    "privacy",
+    "spa"
+  ],
+  "homepage": "https://github.com/periscat/periscat-js#readme",
+  "bugs": {
+    "url": "https://github.com/periscat/periscat-js/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/periscat/periscat-js.git",
+    "directory": "packages/web"
+  },
+  "license": "MIT",
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.cjs",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      }
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsup && node ../../scripts/copy-license.mjs"
+  }
+}

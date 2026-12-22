@@ -1,0 +1,318 @@
+import { describe, expect, it, vi } from 'vitest'
+import { sendBatch, type Transport } from './transport.ts'
+import type { PeriscatEvent } from './types.ts'
+
+const events: PeriscatEvent[] = [
+  { id: 'a', name: 'one', ts: '2026-01-01T00:00:00.000Z', actor: 'user' },
+  { id: 'b', name: 'two', ts: '2026-01-01T00:00:01.000Z', actor: 'user' },
+]
+
+const reply = (status: number, body?: unknown) =>
+  new Response(typeof body === 'string' ? body : JSON.stringify(body ?? {}), { status })
+
+function make(fetchImpl: (...a: any[]) => any, over: Partial<Transport> = {}) {
+  const fetch = vi.fn(fetchImpl)
+  const sleeps: number[] = []
+  let tick = 0
+  const t: Transport = {
+    url: 'https://example.test/v1/events',
+    key: 'psc_pub_test',
+    mode: 'public',
+    fetch: fetch as unknown as typeof globalThis.fetch,
+    sleep: async (ms) => void sleeps.push(ms),
+    now: () => new Date(Date.UTC(2026, 0, 1, 0, 0, tick++)),
+    sdk: { name: '@periscat/web', version: '9.9.9' },
+    timeoutMs: 1000,
+    ...over,
+  }
+  return { t, fetch, sleeps }
+}
+const bodyOf = (fetch: ReturnType<typeof vi.fn>, call = 0) => JSON.parse(fetch.mock.calls[call]![1].body)
+
+describe('sendBatch', () => {
+  it('sends public mode as text/plain with key in the body', async () => {
+    const { t, fetch } = make(async () => reply(202, { accepted: 2, rejected: [] }))
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+    const [url, init] = fetch.mock.calls[0]!
+    expect(url).toBe(t.url)
+    expect(init.method).toBe('POST')
+    expect(init.credentials).toBe('omit')
+    expect(init.headers['Content-Type']).toBe('text/plain')
+    expect(init.headers.Authorization).toBeUndefined()
+    expect(init.keepalive).toBeUndefined()
+    const body = JSON.parse(init.body)
+    expect(body.v).toBe(1)
+    expect(body.key).toBe('psc_pub_test')
+    expect(body.events).toEqual(events)
+    expect(typeof body.sentAt).toBe('string')
+  })
+
+  it('never sends the page URL in Referer from the browser', async () => {
+    const { t, fetch } = make(async () => reply(202, { accepted: 2, rejected: [] }))
+    await sendBatch(t, events)
+    expect(fetch.mock.calls[0]![1].referrerPolicy).toBe('no-referrer')
+  })
+
+  it('does not set a referrer policy in secret mode', async () => {
+    const { t, fetch } = make(async () => reply(202, {}), { mode: 'secret', key: 'psc_sec_test' })
+    await sendBatch(t, events)
+    expect('referrerPolicy' in fetch.mock.calls[0]![1]).toBe(false)
+  })
+
+  it('stops before the next retry once cancelled, and before the first attempt if already cancelled', async () => {
+    let cancelled = false
+    const { t, fetch, sleeps } = make(async () => {
+      cancelled = true
+      return reply(503)
+    })
+    expect(await sendBatch(t, events, { cancelled: () => cancelled })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(sleeps).toEqual([1000])
+    const again = make(async () => reply(202, {}))
+    expect(await sendBatch(again.t, events, { cancelled: () => true })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(again.fetch).not.toHaveBeenCalled()
+  })
+
+  it('sends secret mode as json with bearer and no key in the body', async () => {
+    const { t, fetch } = make(async () => reply(202, { accepted: 2, rejected: [] }), {
+      mode: 'secret',
+      key: 'psc_sec_test',
+    })
+    await sendBatch(t, events)
+    const init = fetch.mock.calls[0]![1]
+    expect(init.headers['Content-Type']).toBe('application/json')
+    expect(init.headers.Authorization).toBe('Bearer psc_sec_test')
+    expect('key' in JSON.parse(init.body)).toBe(false)
+  })
+
+  it('passes keepalive only when requested', async () => {
+    const { t, fetch } = make(async () => reply(202, { accepted: 2, rejected: [] }))
+    await sendBatch(t, events, { keepalive: true })
+    expect(fetch.mock.calls[0]![1].keepalive).toBe(true)
+  })
+
+  it('counts rejected events', async () => {
+    const { t } = make(async () =>
+      reply(202, { accepted: 1, rejected: [{ id: 'b', reason: 'unknown_event' }] }),
+    )
+    expect(await sendBatch(t, events)).toEqual({ accepted: 1, rejected: 1, failed: 0 })
+  })
+
+  it('calls fetch unbound', async () => {
+    let seen: unknown = 'unset'
+    const { t } = make(async function (this: unknown) {
+      seen = this
+      return reply(202, { accepted: 2, rejected: [] })
+    })
+    await sendBatch(t, events)
+    expect(seen).toBeUndefined()
+  })
+
+  it('retries 5xx with 1000, 4000, 16000 ms, same ids, new sentAt', async () => {
+    const { t, fetch, sleeps } = make(async () => reply(503))
+    expect(await sendBatch(t, events)).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).toHaveBeenCalledTimes(4)
+    expect(sleeps).toEqual([1000, 4000, 16000])
+    const sentAts = [0, 1, 2, 3].map((i) => bodyOf(fetch, i).sentAt)
+    expect(new Set(sentAts).size).toBe(4)
+    for (let i = 0; i < 4; i++) expect(bodyOf(fetch, i).events.map((e: PeriscatEvent) => e.id)).toEqual(['a', 'b'])
+  })
+
+  it('retries network errors then succeeds', async () => {
+    let n = 0
+    const { t, sleeps } = make(async () => {
+      if (n++ < 2) throw new TypeError('network')
+      return reply(202, { accepted: 2, rejected: [] })
+    })
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+    expect(sleeps).toEqual([1000, 4000])
+  })
+
+  it('retries 408 like a 5xx', async () => {
+    const { t, fetch } = make(async () => reply(408))
+    await sendBatch(t, events)
+    expect(fetch).toHaveBeenCalledTimes(4)
+  })
+
+  it('honors the retries option', async () => {
+    const { t, fetch, sleeps } = make(async () => reply(500))
+    expect(await sendBatch(t, events, { retries: 0 })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(sleeps).toEqual([])
+  })
+
+  it.each([300, 400, 401, 404, 413, 429])('makes a single attempt on %i', async (status) => {
+    const { t, fetch, sleeps } = make(async () => reply(status))
+    expect(await sendBatch(t, events)).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).toHaveBeenCalledTimes(1)
+    expect(sleeps).toEqual([])
+  })
+
+  it('times out a hung request and retries', async () => {
+    const { t, fetch } = make(
+      (_u, init) => new Promise((_res, rej) => init.signal.addEventListener('abort', () => rej(new Error('aborted')))),
+      { timeoutMs: 5 },
+    )
+    expect(await sendBatch(t, events, { retries: 1 })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it('counts everything accepted when a 2xx body is not JSON', async () => {
+    const { t } = make(async () => reply(202, 'nope'))
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+  })
+
+  it.each([
+    [{ accepted: -1, rejected: [] }],
+    [{ accepted: 1.5, rejected: [] }],
+    [{ accepted: '2', rejected: [] }],
+    [{ accepted: 1, rejected: 'x' }],
+    [null],
+  ])('treats an invalid body %j as all accepted', async (body) => {
+    const { t } = make(async () => reply(200, body))
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+  })
+
+  it('counts a 2xx as delivered when reading the body fails', async () => {
+    const res = { status: 202, text: () => Promise.reject(new Error('cut')) }
+    const { t } = make(async () => res)
+    expect(await sendBatch(t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+  })
+
+  it('makes no request for an empty array', async () => {
+    const { t, fetch } = make(async () => reply(202))
+    expect(await sendBatch(t, [])).toEqual({ accepted: 0, rejected: 0, failed: 0 })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('never rejects when fetch throws synchronously', async () => {
+    const { t } = make(() => {
+      throw new Error('sync')
+    })
+    expect(await sendBatch(t, events, { retries: 0 })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+  })
+
+  it('resolves failed when serialization throws', async () => {
+    const { t, fetch } = make(async () => reply(202))
+    const bad = [{ ...events[0]!, props: { n: 1n } }] as unknown as PeriscatEvent[]
+    expect(await sendBatch(t, bad)).toEqual({ accepted: 0, rejected: 0, failed: 1 })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
+  it('leaves no pending timer after success', async () => {
+    vi.useFakeTimers()
+    try {
+      const { t } = make(async () => reply(202, { accepted: 2, rejected: [] }))
+      await sendBatch(t, events)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('leaves no pending timer after failure', async () => {
+    vi.useFakeTimers()
+    try {
+      const { t } = make(async () => reply(500))
+      await sendBatch(t, events, { retries: 1 })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('stops waiting for a body that hangs once the timeout fires, with no timer left', async () => {
+    vi.useFakeTimers()
+    try {
+      const { t } = make(async (_u, init) => ({
+        status: 202,
+        text: () => new Promise((_res, rej) => init.signal.addEventListener('abort', () => rej(new Error('aborted')))),
+      }), { timeoutMs: 1000 })
+      const run = sendBatch(t, events, { retries: 0 })
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(await run).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('aborts the request of a non-2xx response without reading its body', async () => {
+    const text = vi.fn(async () => '')
+    let signal: AbortSignal | undefined
+    const { t } = make(async (_u, init) => {
+      signal = init.signal
+      return { status: 400, text }
+    })
+    await sendBatch(t, events)
+    expect(signal!.aborted).toBe(true)
+    expect(text).not.toHaveBeenCalled()
+  })
+
+  it('reads a 2xx body before aborting the request', async () => {
+    let signal: AbortSignal | undefined
+    let abortedWhileReading: boolean | undefined
+    const { t } = make(async (_u, init) => {
+      signal = init.signal
+      return {
+        status: 202,
+        text: async () => {
+          abortedWhileReading = init.signal.aborted
+          return JSON.stringify({ accepted: 1, rejected: [{ id: 'b', reason: 'x' }] })
+        },
+      }
+    })
+    expect(await sendBatch(t, events)).toEqual({ accepted: 1, rejected: 1, failed: 0 })
+    expect(abortedWhileReading).toBe(false)
+    expect(signal!.aborted).toBe(true)
+  })
+
+  it('aborts every attempt, including network failures', async () => {
+    const signals: AbortSignal[] = []
+    const { t } = make(async (_u, init) => {
+      signals.push(init.signal)
+      throw new TypeError('network')
+    })
+    await sendBatch(t, events, { retries: 1 })
+    expect(signals).toHaveLength(2)
+    expect(signals.every((s) => s.aborted)).toBe(true)
+  })
+
+  describe('budgetMs', () => {
+    it('limits the attempts and waits together; no retry when the budget is spent', async () => {
+      const { t, fetch, sleeps } = make(
+        (_u: string, init: RequestInit) =>
+          new Promise((_res, rej) => init.signal!.addEventListener('abort', () => rej(new Error('aborted')))),
+        { timeoutMs: 80 },
+      )
+      const t0 = Date.now()
+      expect(await sendBatch(t, events, { retries: 1, budgetMs: 80 })).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+      expect(Date.now() - t0).toBeLessThan(400)
+      expect(fetch).toHaveBeenCalledTimes(1)
+      expect(sleeps).toEqual([])
+    })
+
+    it('retries when there is time left and shortens the second attempt', async () => {
+      const signals: AbortSignal[] = []
+      let n = 0
+      const { t, fetch, sleeps } = make(async (_u: string, init: RequestInit) => {
+        signals.push(init.signal!)
+        return n++ ? reply(202, { accepted: 2, rejected: [] }) : reply(503)
+      }, { timeoutMs: 5000 })
+      expect(await sendBatch(t, events, { retries: 1, budgetMs: 5000 })).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+      expect(fetch).toHaveBeenCalledTimes(2)
+      expect(sleeps).toEqual([1000])
+    })
+  })
+
+  it('names the SDK in every request, in both modes, inside the 512 envelope bytes', async () => {
+    for (const mode of ['public', 'secret'] as const) {
+      const { t, fetch } = make(async () => reply(202, {}), { mode, key: 'psc_pub_' + 'x'.repeat(64) })
+      await sendBatch(t, events)
+      const body = JSON.parse(fetch.mock.calls[0]![1].body)
+      expect(body.sdk).toEqual({ name: '@periscat/web', version: '9.9.9' })
+      const envelope = new TextEncoder().encode(JSON.stringify({ ...body, events: [] })).length
+      expect(envelope).toBeLessThan(512)
+    }
+  })
+})

@@ -1,0 +1,11 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "types": ["node"],
+    "paths": {
+      "@periscat/web": ["../packages/web/src/index.ts"],
+      "@periscat/node": ["../packages/node/src/index.ts"]
+    }
+  },
+  "include": ["./**/*.ts"]
+}

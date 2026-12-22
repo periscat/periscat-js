@@ -1,0 +1,75 @@
+import type { PeriscatEvent, Batch, SendResult } from './types.ts'
+
+export interface Transport {
+  url: string
+  key: string
+  mode: 'public' | 'secret'
+  fetch: typeof fetch
+  sleep: (ms: number) => Promise<void>
+  now: () => Date
+  timeoutMs: number
+  /** Which SDK and version sends: part of every request. */
+  sdk: { name: string; version: string }
+}
+
+const DELAYS = [1000, 4000, 16000]
+
+export async function sendBatch(
+  t: Transport,
+  events: PeriscatEvent[],
+  opts: { keepalive?: boolean; retries?: number; cancelled?: () => boolean; budgetMs?: number } = {},
+): Promise<SendResult> {
+  const n = events.length
+  const failed = { accepted: 0, rejected: 0, failed: n }
+  if (!n) return { accepted: 0, rejected: 0, failed: 0 }
+  const { fetch } = t
+  const pub = t.mode === 'public'
+  const retries = opts.retries ?? 3
+  // budgetMs: all attempts and waits together; each attempt gets what is left, up to timeoutMs
+  const start = Date.now()
+  const left = () => (opts.budgetMs === undefined ? Infinity : opts.budgetMs - (Date.now() - start))
+  try {
+    for (let i = 0; i <= retries; i++) {
+      if (i) {
+        const wait = DELAYS[Math.min(i, DELAYS.length) - 1]!
+        if (left() <= wait) break
+        await t.sleep(wait)
+      }
+      if (opts.cancelled?.()) return failed
+      const batch: Batch = { v: 1, sentAt: t.now().toISOString(), sdk: t.sdk, events }
+      if (pub) batch.key = t.key
+      const body = JSON.stringify(batch)
+      const ctl = new AbortController()
+      const timer = setTimeout(() => ctl.abort(), Math.max(1, Math.min(t.timeoutMs, left())))
+      try {
+        const res = await fetch(t.url, {
+          method: 'POST',
+          headers: pub
+            ? { 'Content-Type': 'text/plain' }
+            : { 'Content-Type': 'application/json', Authorization: `Bearer ${t.key}` },
+          body,
+          ...(pub ? { credentials: 'omit' as const, referrerPolicy: 'no-referrer' as const } : {}),
+          signal: ctl.signal,
+          ...(opts.keepalive ? { keepalive: true } : {}),
+        })
+        if (res.status >= 200 && res.status < 300) {
+          let data: any
+          try {
+            data = JSON.parse(await res.text())
+          } catch {}
+          const ok = Number.isInteger(data?.accepted) && data.accepted >= 0 && Array.isArray(data.rejected)
+          return ok ? { accepted: data.accepted, rejected: data.rejected.length, failed: 0 } : { accepted: n, rejected: 0, failed: 0 }
+        }
+        if (res.status < 500 && res.status !== 408) return failed
+      } catch {
+        // network error or timeout: retry
+      } finally {
+        clearTimeout(timer)
+        ctl.abort() // frees the connection; a 2xx body has been read by now
+      }
+    }
+  } catch {
+    // serialization or sleep failure
+  }
+  return failed
+}

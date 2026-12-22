@@ -6,3 +6,5 @@ playwright-report/
 .superpowers/
 *.tgz
 .env*
+*.log
+packages/*/LICENSE

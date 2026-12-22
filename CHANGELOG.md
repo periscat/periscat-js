@@ -1,0 +1,23 @@
+# Changelog
+
+This project follows [Semantic Versioning](https://semver.org/) and the format of [Keep a Changelog](https://keepachangelog.com/).
+
+## 0.1.0 - unreleased
+
+First version of both packages.
+
+### Added
+
+- `@periscat/web`: browser SDK with automatic `page_viewed` and `session_started` events, route patterns through `routePattern`, anonymous identifier and session stored only with consent on public sites (`site: 'public'`) and always on `site: 'app'`, `identify`, `setAccount`, `setConsent`, `reset` and `flush`. Delivers pending events when the page is hidden, up to 60 KB. Under 5 KB gzipped.
+- `@periscat/node`: server SDK with `track` and a `flush` that never throws and returns `{ accepted, rejected, failed }`. Accepts your own `id` and `ts` so a retry does not duplicate events.
+- Event format v1, with limits of 20 properties per event, 200 characters per text value, 50 events and 200 KB per request.
+- Both packages have no runtime dependencies and no install scripts, and are published for ESM and CommonJS with types.
+- `debug: true` prints warnings, never the key or event data; with it, `@periscat/node` also warns once each time its queue of 1000 events overflows.
+- Privacy: browser requests carry no `Referer` (`referrerPolicy: 'no-referrer'`). Withdrawing consent with `setConsent(false)` on a public site clears the whole queue, stops the retries of sends in progress and stops `flushOnExit` from resending them. Values that look like an email address now include `%40`-encoded ones, and `appVersion` goes through the same filter in both packages. Optional route parameters (`:lang?`) are kept in route patterns.
+- Consent: omitting `consent` on a public site means "not known yet" (memory mode, storage neither read, written nor deleted); only `consent: false` or `setConsent(false)` deletes. Before each event the browser client compares its stored identifier with storage, so a withdrawal or `reset()` in another tab is not undone.
+- Screens: page views dedupe on the real path plus the pattern; patterns keep long literal segments; hash-router, CSP and bfcache (`pageshow`) notes; `createPeriscat` warns under `debug` when called again with other options.
+- People: an invalid id passed to `identify()` or `setAccount()` clears the previous user or account; ids with `%40` are rejected; `accountName` goes with the first event that gets the account id.
+- Server: `timeoutMs` is the total budget of one flush (2000 ms by default); after a failed flush, flushes make one attempt of at most 500 ms for 30 s.
+- Wire format: every request carries `sdk: { name, version }`.
+- Release checks: `scripts/check-package.mjs` (contents of the package, install and compile as a customer) and `scripts/check-docs.mjs` (README code blocks match `examples/`).
+- Release: `RELEASING.md` lists the blockers and the first-release setup (environment reviewers, first publish, trusted publishers, private vulnerability reporting); `release.yml` builds and packs in a job without publish rights and the publish job only publishes those tarballs; `scripts/publish-if-new.sh` skips a package whose version is already on npm.
