@@ -367,6 +367,18 @@ describe('account', () => {
     }
   })
 
+  it.each([undefined, 'x@y.co'])('setAccount(%s) with no account set does not stop a later one from stamping', async (none) => {
+    const s = setup({ site: 'app' })
+    s.client.track('a_b')
+    s.client.setAccount(none as any)
+    s.client.setAccount('acc_1', 'Acme')
+    await s.client.flush()
+    expect(s.sent().map((e) => [e.accountId, e.accountName])).toEqual([
+      ['acc_1', 'Acme'],
+      ['acc_1', undefined],
+    ])
+  })
+
   it('a changed account does not restamp earlier events', async () => {
     const s = setup({ site: 'app' })
     s.client.setAccount('acc_1')

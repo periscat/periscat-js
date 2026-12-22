@@ -244,8 +244,8 @@ function build(o: WebOptions, env: ClientEnv): Client {
       const id = cleanId(raw)
       if (!id) {
         warn('invalid account id ignored')
+        if (accountId) acctEpoch++
         accountId = accountName = carrier = undefined
-        acctEpoch++
         return
       }
       if (accountId && accountId !== id) {

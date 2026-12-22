@@ -105,6 +105,37 @@ describe('createIdentity', () => {
     expect(id.current().anonymousId).toBe('stored-id')
   })
 
+  it.each([
+    ['with an event after the reset', true],
+    ['with no event after the reset', false],
+  ])('public, consent unknown: after reset, setConsent(true) adopts neither the stored id nor the session (%s)', (_n, event) => {
+    const { make, storage, clock } = setup({ consent: undefined })
+    storage.setItem('periscat_anon', 'previous-person')
+    storage.setItem('periscat_session', JSON.stringify({ id: 'previous-session', last: clock.t() }))
+    const id = make()
+    id.reset()
+    const own = id.current().anonymousId
+    const session = event ? id.touchSession().sessionId : undefined
+    id.setConsent(true)
+    expect(id.current()).toEqual({ anonymousId: own, idMode: 'stored' })
+    expect(storage.data.get('periscat_anon')).toBe(own)
+    const next = id.touchSession()
+    expect(next.sessionId).not.toBe('previous-session')
+    if (session) expect(next.sessionId).toBe(session)
+    expect(make({ consent: true }).touchSession()).toEqual({ sessionId: next.sessionId, isNew: false })
+  })
+
+  it('a reset is forgotten once consent is given: a later grant adopts what is stored again', () => {
+    const { make, storage } = setup({ consent: undefined })
+    const id = make()
+    id.reset()
+    id.setConsent(true)
+    id.setConsent(false)
+    storage.setItem('periscat_anon', 'from-another-tab')
+    id.setConsent(true)
+    expect(id.current().anonymousId).toBe('from-another-tab')
+  })
+
   it('setConsent with the value already in effect does nothing', () => {
     const { make } = setup({ consent: true })
     const id = make()
