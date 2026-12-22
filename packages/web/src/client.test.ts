@@ -1214,3 +1214,25 @@ describe('server control', () => {
     expect(s.sent().filter((e) => e.name === 'c_d')).toHaveLength(70)
   })
 })
+
+describe('429 without a readable Retry-After', () => {
+  it.each([0, 0.5])('never sends sooner than the 5 s cadence (jitter %d)', async (jitter) => {
+    const random = vi.spyOn(Math, 'random').mockReturnValue(jitter)
+    const s = setup({ site: 'app' })
+    s.fetchMock.mockImplementation(async () => new Response('', { status: 429 }))
+    for (let i = 0; i < 25; i++) s.client.track('a_b')
+    await s.client.flush()
+    for (let round = 1; round <= 4; round++) {
+      const waits = s.timers.filter((x) => x.live).map((x) => x.ms)
+      expect(waits).toHaveLength(1)
+      expect(waits[0]).toBeGreaterThanOrEqual(5000)
+      s.tick(4999)
+      s.client.track('c_d') // over the send threshold: still nothing before the wait ends
+      await s.client.flush()
+      expect(s.fetchMock).toHaveBeenCalledTimes(round)
+      s.tick(waits[0]!)
+      await s.client.flush()
+    }
+    random.mockRestore()
+  })
+})

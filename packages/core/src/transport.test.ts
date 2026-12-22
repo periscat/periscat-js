@@ -377,8 +377,8 @@ describe('rejected key', () => {
 })
 
 describe('429', () => {
-  const pause = async (retryAfter?: string) => {
-    const { t } = make(async () => limitedReply(retryAfter), { now: fixed })
+  const pause = async (retryAfter?: string, mode: Transport['mode'] = 'secret') => {
+    const { t } = make(async () => limitedReply(retryAfter), { now: fixed, mode })
     expect(await sendBatch(t, events)).toEqual(LIMITED)
     return t.gate.until! - NOW
   }
@@ -403,10 +403,18 @@ describe('429', () => {
     },
   )
 
+  it('in the browser, a backoff without Retry-After starts at the 5 s cadence and keeps its jitter', async () => {
+    vi.mocked(Math.random).mockReturnValue(0)
+    expect(await pause(undefined, 'public')).toBe(5000)
+    vi.mocked(Math.random).mockReturnValue(0.5)
+    expect(await pause(undefined, 'public')).toBe(5500)
+    expect(await pause('1', 'public')).toBe(1500)
+  })
+
   it('doubles the backoff on each new 429, up to 5 minutes, and starts over after a 2xx', async () => {
     let at = NOW
     let status = 429
-    const { t } = make(async () => reply(status), { now: () => new Date(at) })
+    const { t } = make(async () => reply(status), { now: () => new Date(at), mode: 'secret' })
     const next = async () => {
       await sendBatch(t, events)
       const wait = (t.gate.until ?? at) - at
@@ -423,7 +431,7 @@ describe('429', () => {
   })
 
   it('counts several 429 of the same moment as one step of the backoff', async () => {
-    const { t } = make(async () => reply(429), { now: fixed })
+    const { t } = make(async () => reply(429), { now: fixed, mode: 'secret' })
     await Promise.all([sendBatch(t, events), sendBatch(t, events), sendBatch(t, events)])
     expect(t.gate.until! - NOW).toBe(1000)
   })

@@ -44,14 +44,15 @@ export function pauseLeft(t: Transport): number {
   return at ? Math.max(0, at - t.now().getTime()) : 0
 }
 
-// Retry-After (seconds or an HTTP date) plus up to 1 s; without a usable one, exponential backoff with full jitter
+// Retry-After (seconds or an HTTP date) plus up to 1 s; without a usable one, exponential backoff with full jitter,
+// in the browser on top of its 5 s cadence: a 429 must never make it send sooner than usual
 function pause(t: Transport, header: string | null) {
   const g = t.gate
   const now = t.now().getTime()
   // answers to requests that left together are one step of the backoff
   if (!(g.until! > now)) g.strikes = (g.strikes ?? 0) + 1
   const asked = /^\d+$/.test(header ?? '') ? Number(header) * 1000 : Date.parse(header ?? '') - now
-  const wait = asked > 0 ? Math.min(asked, MAX_PAUSE) + Math.random() * 1000 : Math.random() * Math.min(MAX_PAUSE, 1000 * 2 ** (g.strikes! - 1))
+  const wait = asked > 0 ? Math.min(asked, MAX_PAUSE) + Math.random() * 1000 : (t.mode === 'public' ? 5000 : 0) + Math.random() * Math.min(MAX_PAUSE, 1000 * 2 ** (g.strikes! - 1))
   g.until = Math.max(g.until ?? 0, now + wait)
 }
 

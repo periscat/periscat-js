@@ -20,7 +20,7 @@ First version of both packages.
 - Server: `timeoutMs` is the total budget of one flush (2000 ms by default); after a failed flush, flushes make one attempt of at most 500 ms for 30 s; failures inside that window do not extend it.
 - Wire format: every request carries `sdk: { name, version }`. Format version `v` is 1: the service ignores unknown fields and answers 400 to a `v` it does not know, which the SDKs do not retry; the SDKs ignore unknown response fields.
 - Rejected key: after a 401 or 403 the client drops its queue and sends nothing else for the rest of the page load (browser) or process (server); with `debug: true` it warns once.
-- Rate limits: after a 429 the events stay queued, within the same limits, and no request goes out until `Retry-After` (seconds or HTTP date) or, without it, an exponential backoff with full jitter has passed; the wait is capped at 5 minutes plus 1 s of jitter.
+- Rate limits: after a 429 the events stay queued, within the same limits, and no request goes out until `Retry-After` (seconds or HTTP date) or, without it, an exponential backoff with full jitter (in the browser, on top of the 5 s cadence) has passed; the wait is capped at 5 minutes plus 1 s of jitter.
 - Server control: any response body may carry `control: { stop?, minIntervalSeconds? }`. `stop: true` acts like a rejected key; `minIntervalSeconds` (clamped to 5..3600) is the minimum time between requests from then on, with the events queued meanwhile.
 - Every retry wait is random between zero and its base (full jitter).
 - Release checks: `scripts/check-package.mjs` (contents of the package, install and compile as a customer) and `scripts/check-docs.mjs` (README code blocks match `examples/`).
