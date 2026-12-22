@@ -748,13 +748,16 @@ function pair(options: Partial<WebOptions> = {}) {
 const last = (s: ReturnType<typeof setup>, name: string) => s.sent().filter((e) => e.name === name).at(-1)
 
 describe('consent not known yet', () => {
-  it('public without consent never touches storage', async () => {
+  it('public without consent never reads or writes storage, and deletes only on reset', async () => {
     const s = setup()
     s.client.track('a_b')
     s.client.identify('usr_1')
+    expect(s.storage.removeItem).not.toHaveBeenCalled()
     s.client.reset()
     await s.client.flush()
-    for (const f of [s.storage.getItem, s.storage.setItem, s.storage.removeItem]) expect(f).not.toHaveBeenCalled()
+    for (const f of [s.storage.getItem, s.storage.setItem]) expect(f).not.toHaveBeenCalled()
+    expect(s.storage.removeItem.mock.calls.map(([key]) => key).sort()).toEqual(['periscat_anon', 'periscat_session'])
+    s.storage.removeItem.mockClear()
     s.client.setConsent(false) // the one explicit answer that deletes
     expect(s.storage.removeItem).toHaveBeenCalled()
     expect(s.sent().every((e) => e.idMode === 'memory' || e.userId)).toBe(true)

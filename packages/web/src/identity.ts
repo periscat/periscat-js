@@ -75,7 +75,7 @@ export function createIdentity(deps: IdentityDeps): Identity {
 
   anon = (persist && storedAnon()) || uuid()
   if (persist) saveAnon()
-  else if (known) clear() // only an explicit "no" deletes; unknown leaves storage alone
+  else if (known) clear() // at creation only an explicit "no" deletes; unknown leaves storage alone
 
   return {
     current: () => ({ anonymousId: anon, idMode: stored ? 'stored' : 'memory' }),
@@ -141,7 +141,10 @@ export function createIdentity(deps: IdentityDeps): Identity {
       if (persist) {
         remove(SESSION)
         saveAnon()
-      } else someoneElses = true
+      } else {
+        someoneElses = true
+        if (!known) clear() // signing out: the next load must not find it. Deleting is all that happens here
+      }
     },
   }
 }
