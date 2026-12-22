@@ -35,8 +35,8 @@ export async function handler(event: { userId: string; accountId: string }) {
 
 `timeoutMs` (2000 ms por omisión) es el tiempo total de un `flush()`, reintento incluido: mantenlo por debajo del tiempo límite de tu función.
 
-Documentación completa, privacidad y límites: [README en español](https://github.com/periscat/periscat-js#readme).
+Documentación completa, privacidad y límites: [README en español](https://github.com/Enterlapps/periscat-js#readme).
 
 `timeoutMs` (2000 ms by default) is the total time of one `flush()`, retry included: keep it below your function's timeout.
 
-Full documentation, privacy and limits: [README in English](https://github.com/periscat/periscat-js/blob/main/README.en.md).
+Full documentation, privacy and limits: [README in English](https://github.com/Enterlapps/periscat-js/blob/main/README.en.md).

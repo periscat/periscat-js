@@ -4,7 +4,7 @@
 
 Do not push a `v*` tag until all of these are done.
 
-- [ ] **The real repository URL.** `repository`, `homepage` and `bugs` in `packages/web/package.json` and `packages/node/package.json`, the links in the package READMEs and `SECURITY.md` assume `github.com/periscat/periscat-js`, which does not exist yet. Create the repository, put its real URL in all of them, and set the same URL in the npm trusted publisher below. npm requires `repository.url` to match the GitHub repository exactly.
+- [ ] **A public repository.** `repository`, `homepage` and `bugs` in both `package.json` files and the links in the package READMEs point to `github.com/Enterlapps/periscat-js`, which is private for now: those links do not work for anyone outside it, and npm does not generate provenance from a private repository, so `release.yml` (which publishes with `--provenance`) would fail. Make it public before tagging, and set the same repository in the npm trusted publisher below. npm requires `repository.url` to match the GitHub repository exactly.
 - [ ] **One green CI run on Linux.** All development so far happened on Windows. Push to the repository and get one passing run of `ci.yml` (install, build, typecheck, tests, Playwright, size, docs, package check, Node 20 smoke test) before tagging.
 - [ ] **Protect the `npm` environment** (below).
 - [ ] **Publish the first version by hand and set up trusted publishing** (below).
