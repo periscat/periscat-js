@@ -96,7 +96,7 @@ export const accept = () => periscat.setConsent(true)
 export const decline = () => periscat.setConsent(false)
 ```
 
-Si omites `consent`, significa "todavía no se sabe": el módulo trabaja en memoria y no lee, usa, escribe ni borra nada en `localStorage`, ni siquiera lo que haya guardado una visita anterior. Solo un `consent: false` explícito o un `setConsent(false)` borran las claves `periscat_anon` y `periscat_session` (con `setConsent(false)` también cuando no se sabía). `setConsent(true)` empieza a usar el almacenamiento y, si ya hay un identificador guardado, lo adopta junto con su sesión si sigue activa.
+Si omites `consent`, significa "todavía no se sabe": el módulo trabaja en memoria y no lee, usa, escribe ni borra nada en `localStorage`, ni siquiera lo que haya guardado una visita anterior, con una excepción: `reset()` sí lo borra (ver [Cerrar sesión](#cerrar-sesión)). Fuera de eso, solo un `consent: false` explícito o un `setConsent(false)` borran las claves `periscat_anon` y `periscat_session` (con `setConsent(false)` también cuando no se sabía). `setConsent(true)` empieza a usar el almacenamiento y, si ya hay un identificador guardado, lo adopta junto con su sesión si sigue activa.
 
 ### Banner de consentimiento asíncrono
 
@@ -127,7 +127,7 @@ Después de retirar el consentimiento, los eventos posteriores a `identify()` si
 
 Antes de cada evento, si este cliente guardó con éxito su identificador anónimo, lo compara con el almacenamiento (una lectura de `localStorage` más por evento, además de la que ya hace para la sesión):
 
-- Si falta en un sitio público, otra pestaña retiró el consentimiento: esta pestaña hace lo mismo que con `setConsent(false)` (memoria, identificador y sesión nuevos, cola descartada, reintentos cancelados) y no vuelve a escribir sus valores anteriores.
+- Si falta en un sitio público, otra pestaña retiró el consentimiento (o llamó a `reset()` sin conocerlo): esta pestaña hace lo mismo que con `setConsent(false)` (memoria, identificador y sesión nuevos, cola descartada, reintentos cancelados) y no vuelve a escribir sus valores anteriores.
 - Si falta en `site: 'app'`, alguien lo borró: se crea y se guarda un identificador y una sesión nuevos.
 - Si es distinto (otra pestaña llamó a `reset()`), se adopta junto con la sesión guardada y nunca se reescribe la sesión anterior. Así, tras un `reset()` en la pestaña A, la persona 2 que inicia sesión no recibe el `sessionId` de la persona 1.
 
@@ -170,6 +170,8 @@ export function onSignOut() {
 ```
 
 Llama a `reset()` al cerrar sesión. Olvida el usuario y la cuenta, termina la sesión y genera un identificador anónimo nuevo. Sin esto, los eventos posteriores siguen llevando el usuario y la cuenta anteriores, y, si el identificador anónimo se guarda en el navegador, sigue siendo el mismo para la siguiente persona que lo use. Los eventos que ya estaban en espera se envían con los datos que tenían.
+
+En un sitio público, si llamas a `reset()` cuando todavía no se conoce el consentimiento (`consent` sin indicar y sin `setConsent`), se borran `periscat_anon` y `periscat_session` (solo se borran: no se leen ni se escriben), para que la siguiente persona no reciba el identificador ni la sesión de la anterior, ni siquiera tras redirigir o recargar. Dos consecuencias: otra pestaña que sí tenga consentimiento ve que falta el identificador y lo toma como un retiro (pasa a memoria y descarta su cola); y si llamas a `reset()` sin que nadie haya cerrado sesión, un visitante que regresa contará como nuevo.
 
 No esperes el `flush()` del navegador antes de una redirección de cierre de sesión: con el servicio caído puede tardar más de un minuto (hasta 4 intentos de 10 segundos y esperas de 1, 4 y 16 segundos). Llama a `reset()` y redirige; lo pendiente se intenta enviar al salir de la página.
 
@@ -323,9 +325,9 @@ Crea el cliente fuera del manejador para reutilizarlo entre invocaciones. `track
 | `rejected` | Eventos que el servidor contestó que no aceptaba, por ejemplo uno que no está en el catálogo. |
 | `failed` | Eventos que no se pudieron entregar y se descartaron: error de red, tiempo agotado, respuesta de error o un evento que no se pudo medir para armar el lote. |
 
-Los eventos fallidos no se vuelven a intentar en el siguiente `flush()`. `timeoutMs` (2000 ms por omisión) es el tiempo total de un `flush()`: incluye el primer intento, la espera de 200 ms y el reintento. Ante un error de red, una respuesta 5xx o una 408 se reintenta una vez tras 200 ms, solo si queda tiempo dentro de ese total. Si hay más de un lote (hasta 50 eventos o 200 KB cada uno), se envían en paralelo y comparten ese tiempo. Después de un `flush()` con eventos fallidos, durante los siguientes 30 segundos cada `flush()` hace un solo intento de a lo sumo 500 ms, sin reintento; un `flush()` en que todo se entrega termina ese estado. La cola guarda hasta 1000 eventos; al llenarse se descartan los más antiguos, y con `debug: true` se avisa una vez por cada llenado.
+Los eventos fallidos no se vuelven a intentar en el siguiente `flush()`. `timeoutMs` (2000 ms por omisión) es el tiempo total de un `flush()`: incluye el primer intento, la espera de 200 ms y el reintento. Ante un error de red, una respuesta 5xx o una 408 se reintenta una vez tras 200 ms, solo si queda tiempo dentro de ese total. Si hay más de un lote (hasta 50 eventos o 200 KB cada uno), se envían en paralelo y comparten ese tiempo. Después de un `flush()` normal con eventos fallidos, durante los siguientes 30 segundos cada `flush()` hace un solo intento de a lo sumo 500 ms, sin reintento. Los fallos dentro de ese estado no alargan los 30 segundos: al cumplirse, el siguiente `flush()` vuelve a tener todo el tiempo, así que un servicio lento pero sano se recupera. Un `flush()` en que todo se entrega termina ese estado antes. La cola guarda hasta 1000 eventos; al llenarse se descartan los más antiguos, y con `debug: true` se avisa una vez por cada llenado.
 
-**Peor caso con el servicio caído:** el primer `flush()` tarda hasta `timeoutMs` (2 segundos por omisión) y los siguientes, hasta 500 ms durante 30 segundos. Mantén `timeoutMs` y el tiempo que tu función dedica a `flush()` por debajo del tiempo límite de la función Lambda, con margen para lo que haga después del `flush()`.
+**Peor caso con el servicio caído:** el primer `flush()` tarda hasta `timeoutMs` (2 segundos por omisión) y los siguientes, hasta 500 ms durante 30 segundos. Mientras el servicio siga caído, una vez cada 30 segundos vuelve a haber un `flush()` que tarda hasta `timeoutMs` completo. Mantén `timeoutMs` y el tiempo que tu función dedica a `flush()` por debajo del tiempo límite de la función Lambda, con margen para lo que haga después del `flush()`.
 
 Opciones: `key`, `host`, `appVersion` y `debug` significan lo mismo que en el navegador. `timeoutMs` solo existe en el servidor; el navegador espera hasta 10 segundos por intento y no se puede cambiar. Con `debug: true`, un `userId`, `accountId` o `id` inválido imprime un aviso sin mostrar el valor. Con `actor: 'system'` marcas los eventos que no hizo una persona directamente (tareas programadas, webhooks); por omisión es `'user'`.
 

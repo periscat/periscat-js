@@ -35,6 +35,7 @@ export function createIdentity(deps: IdentityDeps): Identity {
   let anon = ''
   let session: Session | undefined
   let trusted = true // storage copy of the session can be read back as ours
+  let someoneElses = false // reset() while nothing was stored: what storage holds is the previous person's
 
   const read = (key: string): string | null => {
     try {
@@ -74,7 +75,7 @@ export function createIdentity(deps: IdentityDeps): Identity {
 
   anon = (persist && storedAnon()) || uuid()
   if (persist) saveAnon()
-  else if (known) clear() // only an explicit "no" deletes; unknown leaves storage alone
+  else if (known) clear() // at creation only an explicit "no" deletes; unknown leaves storage alone
 
   return {
     current: () => ({ anonymousId: anon, idMode: stored ? 'stored' : 'memory' }),
@@ -116,10 +117,12 @@ export function createIdentity(deps: IdentityDeps): Identity {
       if (site === 'app' || (granted ? persist : !persist && known)) return
       persist = known = granted
       if (granted) {
-        anon = storedAnon() ?? anon
+        if (someoneElses) remove(SESSION)
+        else anon = storedAnon() ?? anon
         saveAnon()
         const other = readSession()
         trusted = true
+        someoneElses = false
         if (other && active(other, now())) session = other
         else if (session) saveSession()
       } else {
@@ -138,6 +141,9 @@ export function createIdentity(deps: IdentityDeps): Identity {
       if (persist) {
         remove(SESSION)
         saveAnon()
+      } else {
+        someoneElses = true
+        if (!known) clear() // signing out: the next load must not find it. Deleting is all that happens here
       }
     },
   }

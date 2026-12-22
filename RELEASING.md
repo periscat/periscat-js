@@ -24,12 +24,25 @@ Confirmed in npm's documentation (docs.npmjs.com/trusted-publishers and docs.npm
 
 So neither `@periscat/web` nor `@periscat/node` can have a trusted publisher before it exists, and the first version of each has to be published once without it:
 
-1. From a clean checkout of the release commit, on a machine of a maintainer who is a member of the `@periscat` npm scope and has two-factor authentication on: `pnpm install --frozen-lockfile`, `pnpm build`, `node scripts/check-package.mjs`.
-2. `npm publish ./packages/web --access public` and `npm publish ./packages/node --access public`, answering the two-factor prompt. This version has no provenance, because provenance is only generated from the CI workflow.
-3. In each package's settings (or with `npm trust github`), add the trusted publisher: GitHub Actions, the real repository, workflow `release.yml`, environment `npm`. Do it within 2 days of creating it or it expires.
-4. From the next version on, publish only through the workflow.
+1. From a clean checkout of the release commit, on a machine of a maintainer who is a member of the `@periscat` npm scope and has two-factor authentication on, pack both packages, check those tarballs and publish exactly them (`release/` must not exist before; the version here is 0.1.0):
 
-Not confirmed by npm's documentation: whether npm offers any way to reserve a package name or create a trusted publisher before the first publish (for example through the website). If that exists, it replaces step 2; check the npm documentation or ask npm support before relying on it. The `@periscat` scope itself has to exist and be owned by the maintainers; creating it is outside this repository.
+   ```sh
+   pnpm install --frozen-lockfile
+   pnpm build
+   mkdir release
+   npm pack ./packages/web --ignore-scripts --pack-destination release
+   npm pack ./packages/node --ignore-scripts --pack-destination release
+   node scripts/check-package.mjs release
+   npm publish ./release/periscat-web-0.1.0.tgz --access public
+   npm publish ./release/periscat-node-0.1.0.tgz --access public
+   ```
+
+   Do not publish if the check fails. Keep the `./`: without it npm reads `release/...` as a GitHub repository. Answer the two-factor prompt. This version has no provenance, because provenance is only generated from the CI workflow.
+2. Wait until the next version is ready to be tagged. npm's documentation says: "A newly created trusted publisher configuration must complete its first successful publish within 2 days", and after that it "expires and can no longer be used or edited" (docs.npmjs.com/trusted-publishers, read on 2026-12-21).
+3. Then, in each package's settings (or with `npm trust github`), add the trusted publisher: GitHub Actions, the real repository, workflow `release.yml`, environment `npm`. Tag within those 2 days.
+4. From that version on, publish only through the workflow.
+
+Not confirmed by npm's documentation: whether npm offers any way to reserve a package name or create a trusted publisher before the first publish (for example through the website). If that exists, it replaces publishing by hand; check the npm documentation or ask npm support before relying on it. The `@periscat` scope itself has to exist and be owned by the maintainers; creating it is outside this repository.
 
 Tag only versions that are not on npm yet: `release.yml` skips a package whose exact version is already there, so a tag for the hand-published version would not complete the first publish through the workflow that the trusted publisher is waiting for.
 
@@ -37,5 +50,5 @@ Tag only versions that are not on npm yet: `release.yml` skips a package whose e
 
 1. Set the same version in `packages/web/package.json` and `packages/node/package.json`, and update `CHANGELOG.md`.
 2. Tag the commit as `v` plus the version (for example `v0.1.0`) and push the tag.
-3. The workflow checks that the tag matches both versions and runs the same checks as CI. A job without publish rights then builds, runs `check-package` and packs both packages. The publish job waits for approval of the `npm` environment, downloads those tarballs and publishes them with `scripts/publish-if-new.sh`; it checks out nothing and installs no dependencies.
-4. Both packages are published with provenance. If the workflow stops half-way, re-run it: a package whose exact version is already on npm is skipped, and a registry error other than "not found" stops the release.
+3. The workflow checks that the tag matches both versions and runs the same checks as CI. A job without publish rights then builds, packs both packages into `release/` and runs `node scripts/check-package.mjs release`, which checks those exact tarballs; they are what gets uploaded. The publish job waits for approval of the `npm` environment, checks out `scripts/` from the tag, downloads the tarballs and publishes them with `scripts/publish-release.sh`; it installs no dependencies and runs nothing that came from the build job. The download must hold exactly `periscat-web-<version>.tgz` and `periscat-node-<version>.tgz`, and the `package.json` inside each must name that package at the tag's version: anything else fails the job before anything is published.
+4. Both packages are published with provenance, one at a time through `scripts/publish-if-new.sh`, which gives npm the tarball as a `./` path (npm reads `release/x.tgz` without it as a GitHub repository). If the workflow stops half-way, re-run it: a package whose exact version is already on npm is skipped, and a registry error other than "not found" stops the release.

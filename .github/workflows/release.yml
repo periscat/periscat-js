@@ -4,7 +4,8 @@ name: Release
 # A person approves the publish only if that environment has required reviewers. GitHub creates a missing
 # environment with no protection, so the first run would publish without asking: see RELEASING.md.
 # Publishing uses npm trusted publishing (OIDC): no npm token is stored anywhere. The code is built and packed in a job
-# that cannot publish; the job that can (id-token) only downloads those tarballs and publishes them.
+# that cannot publish; the job that can (id-token) runs only the publishing scripts of the tag and treats what the build
+# job uploaded as data: exactly the two expected tarballs, or nothing is published.
 # Re-running a half-finished release is safe: a package whose exact version is on npm is skipped.
 on:
   push:
@@ -54,18 +55,18 @@ jobs:
           node-version: 24
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm check:package
       - run: |
           mkdir release
           for pkg in web node; do npm pack "./packages/$pkg" --ignore-scripts --pack-destination release; done
-          cp scripts/publish-if-new.sh release/
+      # checks the very files that are uploaded, not a second pack
+      - run: node scripts/check-package.mjs release
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
           path: release
           if-no-files-found: error
 
-  # Only downloads the tarballs the build job made and publishes them: no checkout, no install, no dev dependencies.
+  # Publishes the tarballs the build job made: no install, no dev dependencies. The checkout is only for the scripts.
   publish:
     name: Publish to npm
     needs: build
@@ -75,6 +76,11 @@ jobs:
       contents: read
       id-token: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+          path: source
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
@@ -86,5 +92,4 @@ jobs:
       - run: |
           npm_version=$(npm --version)
           printf '%s\n' 11.5.1 "$npm_version" | sort -V -C || { echo "::error::npm $npm_version is older than 11.5.1"; exit 1; }
-      - run: |
-          for tarball in release/*.tgz; do bash release/publish-if-new.sh "$tarball"; done
+      - run: bash source/scripts/publish-release.sh release "${GITHUB_REF_NAME#v}"

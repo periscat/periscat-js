@@ -96,7 +96,7 @@ export const accept = () => periscat.setConsent(true)
 export const decline = () => periscat.setConsent(false)
 ```
 
-Omitting `consent` means "not known yet": the module works in memory and neither reads, uses, writes nor deletes anything in `localStorage`, not even what an earlier visit stored. Only an explicit `consent: false` or a `setConsent(false)` deletes the `periscat_anon` and `periscat_session` keys (`setConsent(false)` also when it was not known). `setConsent(true)` starts using storage and, if an identifier is already stored, adopts it together with its session if that is still active.
+Omitting `consent` means "not known yet": the module works in memory and neither reads, uses, writes nor deletes anything in `localStorage`, not even what an earlier visit stored, with one exception: `reset()` deletes it (see [Signing out](#signing-out)). Otherwise only an explicit `consent: false` or a `setConsent(false)` deletes the `periscat_anon` and `periscat_session` keys (`setConsent(false)` also when it was not known). `setConsent(true)` starts using storage and, if an identifier is already stored, adopts it together with its session if that is still active.
 
 ### Asynchronous consent banner
 
@@ -127,7 +127,7 @@ After withdrawing consent, events following `identify()` still carry `userId` un
 
 Before each event, if this client stored its anonymous identifier successfully, it compares it with storage (one more `localStorage` read per event, besides the one it already does for the session):
 
-- Missing on a public site: another tab withdrew consent. This tab does what `setConsent(false)` does (memory, new identifier and session, queue discarded, retries cancelled) and does not write its earlier values back.
+- Missing on a public site: another tab withdrew consent (or called `reset()` without knowing it). This tab does what `setConsent(false)` does (memory, new identifier and session, queue discarded, retries cancelled) and does not write its earlier values back.
 - Missing on `site: 'app'`: someone cleared it. A new identifier and session are created and stored.
 - Different (another tab called `reset()`): it is adopted together with the stored session, and the earlier session is never written back. So after a `reset()` in tab A, person 2 signing in does not get person 1's `sessionId`.
 
@@ -170,6 +170,8 @@ export function onSignOut() {
 ```
 
 Call `reset()` on sign-out. It forgets the user and the account, ends the session and creates a new anonymous identifier. Without it, later events keep carrying the previous user and account, and, if the anonymous identifier is stored in the browser, it stays the same for the next person who uses it. Events that were already waiting are sent with the data they had.
+
+On a public site, if you call `reset()` while consent is still unknown (`consent` not set and no `setConsent` yet), `periscat_anon` and `periscat_session` are deleted (only deleted: not read or written), so that the next person does not get the previous one's identifier or session, not even after a redirect or a reload. Two consequences: another tab that does have consent sees the identifier missing and takes it as a withdrawal (it goes to memory and discards its queue); and if you call `reset()` when nobody signed out, a returning visitor counts as a new one.
 
 Do not await the browser's `flush()` before a sign-out redirect: with the service down it can take over a minute (up to 4 attempts of 10 seconds and waits of 1, 4 and 16 seconds). Call `reset()` and redirect; what is pending is sent when the page is left.
 
@@ -323,9 +325,9 @@ Create the client outside the handler so it is reused between invocations. `trac
 | `rejected` | Events the server answered it did not accept, for example one that is not in the catalog. |
 | `failed` | Events that could not be delivered and were dropped: network error, timeout, error response, or an event that could not be measured to build the batch. |
 
-Failed events are not retried on the next `flush()`. `timeoutMs` (2000 ms by default) is the total time of one `flush()`: it covers the first attempt, the 200 ms wait and the retry. After a network error, a 5xx or a 408 response it is retried once after 200 ms, only if there is time left inside that total. If there is more than one batch (up to 50 events or 200 KB each), they are sent in parallel and share that time. After a `flush()` with failed events, for the next 30 seconds each `flush()` makes a single attempt of at most 500 ms, with no retry; a `flush()` that delivers everything ends that state. The queue holds up to 1000 events; when it is full the oldest are dropped, and with `debug: true` a warning is printed once per fill.
+Failed events are not retried on the next `flush()`. `timeoutMs` (2000 ms by default) is the total time of one `flush()`: it covers the first attempt, the 200 ms wait and the retry. After a network error, a 5xx or a 408 response it is retried once after 200 ms, only if there is time left inside that total. If there is more than one batch (up to 50 events or 200 KB each), they are sent in parallel and share that time. After a normal `flush()` with failed events, for the next 30 seconds each `flush()` makes a single attempt of at most 500 ms, with no retry. Failures in that state do not extend the 30 seconds: once they pass, the next `flush()` gets the full time again, so a slow but healthy service recovers. A `flush()` that delivers everything ends that state earlier. The queue holds up to 1000 events; when it is full the oldest are dropped, and with `debug: true` a warning is printed once per fill.
 
-**Worst case with the service down:** the first `flush()` takes up to `timeoutMs` (2 seconds by default) and the following ones up to 500 ms for 30 seconds. Keep `timeoutMs`, and the time your function spends on `flush()`, below the Lambda function's timeout, leaving margin for whatever it does after the `flush()`.
+**Worst case with the service down:** the first `flush()` takes up to `timeoutMs` (2 seconds by default) and the following ones up to 500 ms for 30 seconds. While the service stays down, a `flush()` that takes up to the full `timeoutMs` happens again once every 30 seconds. Keep `timeoutMs`, and the time your function spends on `flush()`, below the Lambda function's timeout, leaving margin for whatever it does after the `flush()`.
 
 Options: `key`, `host`, `appVersion` and `debug` mean the same as in the browser. `timeoutMs` exists only on the server; the browser waits up to 10 seconds per attempt and this cannot be changed. With `debug: true`, an invalid `userId`, `accountId` or `id` prints a warning without the value. `actor: 'system'` marks events that no person did directly (scheduled jobs, webhooks); the default is `'user'`.
 

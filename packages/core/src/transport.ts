@@ -8,6 +8,8 @@ export interface Transport {
   sleep: (ms: number) => Promise<void>
   now: () => Date
   timeoutMs: number
+  /** One fixed wait before every retry; without it, 1, 4 and 16 s. */
+  waitMs?: number
   /** Which SDK and version sends: part of every request. */
   sdk: { name: string; version: string }
 }
@@ -31,7 +33,7 @@ export async function sendBatch(
   try {
     for (let i = 0; i <= retries; i++) {
       if (i) {
-        const wait = DELAYS[Math.min(i, DELAYS.length) - 1]!
+        const wait = t.waitMs ?? DELAYS[Math.min(i, DELAYS.length) - 1]!
         if (left() <= wait) break
         await t.sleep(wait)
       }

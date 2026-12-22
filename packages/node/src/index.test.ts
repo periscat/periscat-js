@@ -56,6 +56,45 @@ async function serve(handler: Handler = accept) {
 
 const make = (host: string, over: Partial<NodeOptions> = {}): PeriscatNode => createPeriscat({ key: KEY, host, ...over })
 
+interface Call {
+  at: number
+  /** Time from the request to its abort: the whole timeout when the service never answers. */
+  abortedAfter?: number
+  events: any[]
+}
+
+// A stand-in for the service on fake timers, so that no test depends on how fast the machine is:
+// request n is answered with `reply(n)` after `ms`; with no reply it never answers.
+function fakeService(reply: (n: number) => { status: number; ms?: number } | undefined): Call[] {
+  vi.useFakeTimers()
+  const calls: Call[] = []
+  vi.stubGlobal('fetch', (_u: string, init: RequestInit) => {
+    const call: Call = { at: Date.now(), events: JSON.parse(String(init.body)).events }
+    calls.push(call)
+    const answer = reply(calls.length)
+    return new Promise<Response>((resolve, reject) => {
+      const body = JSON.stringify({ accepted: call.events.length, rejected: [] })
+      const timer = answer && setTimeout(() => resolve(new Response(body, { status: answer.status })), answer.ms ?? 0)
+      init.signal!.addEventListener('abort', () => {
+        clearTimeout(timer)
+        call.abortedAfter ??= Date.now() - call.at
+        reject(new Error('aborted'))
+      })
+    })
+  })
+  return calls
+}
+
+/** Tracks one event and flushes it: the result and how long the flush took. Always advances the clock 2500 ms. */
+async function flushOne(node: PeriscatNode, id?: string) {
+  node.track({ name: 'a_b', ...(id && { id }) })
+  const t0 = Date.now()
+  let ms = -1
+  const p = node.flush().then((r) => ((ms = Date.now() - t0), r))
+  await vi.advanceTimersByTimeAsync(2500)
+  return { result: await p, ms }
+}
+
 describe('without a usable key', () => {
   it.each([
     ['missing', undefined],
@@ -392,20 +431,16 @@ describe('wire format', () => {
 describe('failures', () => {
   it('retries once after 200 ms, resolves failed, and the next flush sends only the new event', async () => {
     let healthy = false
-    const s = await serve((hit, res, n) => (healthy ? accept(hit, res, n) : (res.writeHead(500), res.end())))
-    const node = make(s.host)
-    node.track({ name: 'old_one', id: 'old' })
-    expect(await node.flush()).toEqual({ accepted: 0, rejected: 0, failed: 1 })
-    expect(s.hits).toHaveLength(2)
-    const gap = s.hits[1]!.at - s.hits[0]!.at
-    expect(gap).toBeGreaterThanOrEqual(190)
-    expect(gap).toBeLessThan(1000)
+    const calls = fakeService(() => ({ status: healthy ? 202 : 500 }))
+    const node = createPeriscat({ key: KEY })
+    expect((await flushOne(node, 'old')).result).toEqual({ accepted: 0, rejected: 0, failed: 1 })
+    expect(calls).toHaveLength(2)
+    expect(calls[1]!.at - calls[0]!.at).toBe(200)
 
     healthy = true
-    s.hits.length = 0
-    node.track({ name: 'new_one', id: 'new' })
-    expect(await node.flush()).toEqual({ accepted: 1, rejected: 0, failed: 0 })
-    expect(s.events().map((e) => e.id)).toEqual(['new'])
+    calls.length = 0
+    expect((await flushOne(node, 'new')).result).toEqual({ accepted: 1, rejected: 0, failed: 0 })
+    expect(calls.flatMap((c) => c.events.map((e) => e.id))).toEqual(['new'])
   })
 
   it('does not retry a 4xx', async () => {
@@ -433,41 +468,49 @@ describe('failures', () => {
     expect(await node.flush()).toEqual({ accepted: 0, rejected: 0, failed: 1 })
   })
 
-  it('a server that never answers: the first flush ends within the 2 s budget, the next ones in under 1 s', async () => {
-    const s = await serve(() => {})
-    const node = make(s.host)
-    node.track({ name: 'a_b' })
-    let t0 = Date.now()
-    expect(await node.flush()).toEqual({ accepted: 0, rejected: 0, failed: 1 })
-    expect(Date.now() - t0).toBeLessThan(2500)
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(1900) // timeoutMs is the total: the retry and its wait are inside it
-    const attempts = s.hits.length
-    expect(attempts).toBe(1)
-    for (let i = 0; i < 2; i++) {
-      node.track({ name: 'a_b' })
-      t0 = Date.now()
-      expect(await node.flush()).toEqual({ accepted: 0, rejected: 0, failed: 1 })
-      expect(Date.now() - t0).toBeLessThan(1000)
-      expect(Date.now() - t0).toBeGreaterThanOrEqual(450)
-    }
-    expect(s.hits).toHaveLength(attempts + 2) // one attempt per flush, no retry
-  }, 10_000)
+  it('a server that never answers: the first flush ends at the 2 s budget, the next ones at 500 ms', async () => {
+    const calls = fakeService(() => undefined)
+    const node = createPeriscat({ key: KEY })
+    // timeoutMs is the total: the retry and its wait are inside it
+    expect(await flushOne(node)).toEqual({ result: { accepted: 0, rejected: 0, failed: 1 }, ms: 2000 })
+    expect(calls).toHaveLength(1)
+    for (let i = 0; i < 2; i++) expect(await flushOne(node)).toEqual({ result: { accepted: 0, rejected: 0, failed: 1 }, ms: 500 })
+    expect(calls.map((c) => c.abortedAfter)).toEqual([2000, 500, 500]) // one attempt per flush, no retry
+  })
 
   it('delivers normally once the server recovers, and a delivered flush ends the short mode', async () => {
     let mode: 'hang' | 'ok' = 'hang'
-    const s = await serve((hit, res, n) => (mode === 'ok' ? accept(hit, res, n) : undefined))
-    const node = make(s.host, { timeoutMs: 800 })
-    node.track({ name: 'a_b' })
-    await node.flush() // failed: short mode
+    fakeService(() => (mode === 'ok' ? { status: 202 } : undefined))
+    const node = createPeriscat({ key: KEY, timeoutMs: 800 })
+    expect((await flushOne(node)).ms).toBe(800) // failed: short mode
     mode = 'ok'
-    node.track({ name: 'c_d' })
-    expect(await node.flush()).toEqual({ accepted: 1, rejected: 0, failed: 0 })
+    expect((await flushOne(node)).result).toEqual({ accepted: 1, rejected: 0, failed: 0 })
     mode = 'hang'
-    node.track({ name: 'e_f' })
-    const t0 = Date.now()
-    await node.flush()
-    expect(Date.now() - t0).toBeGreaterThanOrEqual(750) // the full budget again, not 500 ms
-  }, 10_000)
+    expect((await flushOne(node)).ms).toBe(800) // the full budget again, not 500 ms
+  })
+
+  it('failures in short mode do not renew the window: a slow but healthy service gets a full attempt again', async () => {
+    let down = true
+    fakeService(() => (down ? { status: 503 } : { status: 202, ms: 700 }))
+    const node = createPeriscat({ key: KEY })
+    expect((await flushOne(node)).result).toEqual({ accepted: 0, rejected: 0, failed: 1 })
+    down = false
+    const failed: number[] = []
+    for (let i = 0; i < 10; i++) {
+      await vi.advanceTimersByTimeAsync(7500) // with the 2500 of the flush before it: one flush every 10 s
+      failed.push((await flushOne(node)).result.failed)
+    }
+    // the window opened at 0.2 s: the flushes at 10, 20 and 30 s are inside it, the one at 40 s is not
+    expect(failed).toEqual([1, 1, 1, 0, 0, 0, 0, 0, 0, 0])
+  })
+
+  it('with timeoutMs under a second, an instant 503 still gets its retry', async () => {
+    const calls = fakeService((n) => ({ status: n === 1 ? 503 : 202 }))
+    const node = createPeriscat({ key: KEY, timeoutMs: 900 })
+    expect((await flushOne(node)).result).toEqual({ accepted: 1, rejected: 0, failed: 0 })
+    expect(calls).toHaveLength(2)
+    expect(calls[1]!.at - calls[0]!.at).toBe(200)
+  })
 
   it('the short mode lasts 30 s', async () => {
     vi.useFakeTimers()
@@ -505,32 +548,10 @@ describe('failures', () => {
   })
 
   it('honors timeoutMs and ignores an invalid one', async () => {
-    const s = await serve(() => {})
-    const node = make(s.host, { timeoutMs: 100 })
-    node.track({ name: 'a_b' })
-    const t0 = Date.now()
-    await node.flush()
-    expect(Date.now() - t0).toBeLessThan(1500)
-    // an invalid value falls back to 2000 ms: assert through the stubbed fetch signal
-    let aborted = false
-    vi.stubGlobal('fetch', (_u: string, init: RequestInit) =>
-      new Promise((_res, rej) =>
-        init.signal!.addEventListener('abort', () => {
-          aborted = true
-          rej(new Error('aborted'))
-        }),
-      ),
-    )
-    vi.useFakeTimers()
-    const bad = make(s.host, { timeoutMs: -5 })
-    bad.track({ name: 'a_b' })
-    const p = bad.flush()
-    await vi.advanceTimersByTimeAsync(1999)
-    expect(aborted).toBe(false)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(aborted).toBe(true)
-    await vi.advanceTimersByTimeAsync(10_000)
-    await p
+    const calls = fakeService(() => undefined)
+    expect((await flushOne(createPeriscat({ key: KEY, timeoutMs: 100 }))).ms).toBe(100)
+    expect((await flushOne(createPeriscat({ key: KEY, timeoutMs: -5 }))).ms).toBe(2000)
+    expect(calls.map((c) => c.abortedAfter)).toEqual([100, 2000])
   })
 })
 
