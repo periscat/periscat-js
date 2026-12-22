@@ -44,9 +44,11 @@ export const periscat = createPeriscat({ key: 'psc_pub_your_key', site: 'public'
 periscat.track('quote_requested', { plan: 'pro', seats: 5 })
 ```
 
-Con las opciones por omisión, el módulo registra `session_started` y un `page_viewed` en la carga de la página y en cada cambio de ruta (`pushState`, `replaceState` y el botón de retroceso). Los eventos se envían en lotes: 5 segundos después de que llega el primero en espera, o en cuanto hay 20. Al cerrar u ocultar la página se intenta enviar los pendientes más antiguos, hasta 60 KB, con una sola petición `keepalive` por lote y sin reintentos. Si un envío falla por un error de red o del servidor, se reintenta hasta 3 veces con esperas de 1, 4 y 16 segundos; cada intento espera hasta 10 segundos.
+Con las opciones por omisión, el módulo registra `session_started` y un `page_viewed` en la carga de la página y en cada cambio de ruta (`pushState`, `replaceState` y el botón de retroceso). Los eventos se envían en lotes: 5 segundos después de que llega el primero en espera, o en cuanto hay 20. Al cerrar u ocultar la página se intenta enviar los pendientes más antiguos, hasta 60 KB, con una sola petición `keepalive` por lote y sin reintentos. Si un envío falla por un error de red o del servidor, se reintenta hasta 3 veces, con una espera al azar de hasta 1, 4 y 16 segundos; cada intento espera hasta 10 segundos.
 
 La cola del navegador guarda hasta 200 eventos; si se llena, se descartan los más antiguos. Los eventos de un envío que falla en el último reintento se pierden: no se guardan para otra ocasión.
+
+Si el servicio rechaza la llave (401 o 403), el cliente deja de enviar hasta que se recargue la página: descarta la cola y no registra más eventos. Si responde 429, los eventos se quedan en la cola (con el mismo límite de 200) y no sale ninguna petición hasta que pase la espera: la que indique `Retry-After` más hasta 1 segundo, o, sin ese encabezado, una al azar que crece al doble en cada 429 seguido. La espera nunca pasa de unos 5 minutos. Mientras dura, `flush()` termina sin enviar y el envío al salir de la página no se hace. Si el 429 responde justamente a ese envío de salida, esos eventos se pierden.
 
 Llamar `createPeriscat` otra vez con la misma llave y el mismo `host` (por ejemplo, con la recarga en caliente o `React.StrictMode`) devuelve el mismo cliente: no se duplican vistas ni escuchas.
 
@@ -173,7 +175,7 @@ Llama a `reset()` al cerrar sesión. Olvida el usuario y la cuenta, termina la s
 
 En un sitio público, si llamas a `reset()` cuando todavía no se conoce el consentimiento (`consent` sin indicar y sin `setConsent`), se borran `periscat_anon` y `periscat_session` (solo se borran: no se leen ni se escriben), para que la siguiente persona no reciba el identificador ni la sesión de la anterior, ni siquiera tras redirigir o recargar. Dos consecuencias: otra pestaña que sí tenga consentimiento ve que falta el identificador y lo toma como un retiro (pasa a memoria y descarta su cola); y si llamas a `reset()` sin que nadie haya cerrado sesión, un visitante que regresa contará como nuevo.
 
-No esperes el `flush()` del navegador antes de una redirección de cierre de sesión: con el servicio caído puede tardar más de un minuto (hasta 4 intentos de 10 segundos y esperas de 1, 4 y 16 segundos). Llama a `reset()` y redirige; lo pendiente se intenta enviar al salir de la página.
+No esperes el `flush()` del navegador antes de una redirección de cierre de sesión: con el servicio caído puede tardar más de un minuto (hasta 4 intentos de 10 segundos y esperas de hasta 1, 4 y 16 segundos). Llama a `reset()` y redirige; lo pendiente se intenta enviar al salir de la página.
 
 ### Patrón de ruta
 
@@ -323,13 +325,15 @@ Crea el cliente fuera del manejador para reutilizarlo entre invocaciones. `track
 | --- | --- |
 | `accepted` | Eventos que el servidor aceptó. |
 | `rejected` | Eventos que el servidor contestó que no aceptaba, por ejemplo uno que no está en el catálogo. |
-| `failed` | Eventos que no se pudieron entregar y se descartaron: error de red, tiempo agotado, respuesta de error o un evento que no se pudo medir para armar el lote. |
+| `failed` | Eventos que no se pudieron entregar y se descartaron: error de red, tiempo agotado, respuesta de error distinta de 429 o un evento que no se pudo medir para armar el lote. |
 
-Los eventos fallidos no se vuelven a intentar en el siguiente `flush()`. `timeoutMs` (2000 ms por omisión) es el tiempo total de un `flush()`: incluye el primer intento, la espera de 200 ms y el reintento. Ante un error de red, una respuesta 5xx o una 408 se reintenta una vez tras 200 ms, solo si queda tiempo dentro de ese total. Si hay más de un lote (hasta 50 eventos o 200 KB cada uno), se envían en paralelo y comparten ese tiempo. Después de un `flush()` normal con eventos fallidos, durante los siguientes 30 segundos cada `flush()` hace un solo intento de a lo sumo 500 ms, sin reintento. Los fallos dentro de ese estado no alargan los 30 segundos: al cumplirse, el siguiente `flush()` vuelve a tener todo el tiempo, así que un servicio lento pero sano se recupera. Un `flush()` en que todo se entrega termina ese estado antes. La cola guarda hasta 1000 eventos; al llenarse se descartan los más antiguos, y con `debug: true` se avisa una vez por cada llenado.
+Los eventos fallidos no se vuelven a intentar en el siguiente `flush()`. `timeoutMs` (2000 ms por omisión) es el tiempo total de un `flush()`: incluye el primer intento, la espera (al azar, de hasta 200 ms) y el reintento. Ante un error de red, una respuesta 5xx o una 408 se reintenta una vez tras esa espera, solo si queda tiempo dentro de ese total. Si hay más de un lote (hasta 50 eventos o 200 KB cada uno), se envían en paralelo y comparten ese tiempo. Después de un `flush()` normal con eventos fallidos, durante los siguientes 30 segundos cada `flush()` hace un solo intento de a lo sumo 500 ms, sin reintento. Los fallos dentro de ese estado no alargan los 30 segundos: al cumplirse, el siguiente `flush()` vuelve a tener todo el tiempo, así que un servicio lento pero sano se recupera. Un `flush()` en que todo se entrega termina ese estado antes. La cola guarda hasta 1000 eventos; al llenarse se descartan los más antiguos, y con `debug: true` se avisa una vez por cada llenado.
 
 **Peor caso con el servicio caído:** el primer `flush()` tarda hasta `timeoutMs` (2 segundos por omisión) y los siguientes, hasta 500 ms durante 30 segundos. Mientras el servicio siga caído, una vez cada 30 segundos vuelve a haber un `flush()` que tarda hasta `timeoutMs` completo. Mantén `timeoutMs` y el tiempo que tu función dedica a `flush()` por debajo del tiempo límite de la función Lambda, con margen para lo que haga después del `flush()`.
 
 Opciones: `key`, `host`, `appVersion` y `debug` significan lo mismo que en el navegador. `timeoutMs` solo existe en el servidor; el navegador espera hasta 10 segundos por intento y no se puede cambiar. Con `debug: true`, un `userId`, `accountId` o `id` inválido imprime un aviso sin mostrar el valor. Con `actor: 'system'` marcas los eventos que no hizo una persona directamente (tareas programadas, webhooks); por omisión es `'user'`.
+
+**Llave rechazada y límites.** Tras un 401 o un 403 el cliente se detiene por el resto del proceso: descarta la cola (los eventos descartados cuentan en `failed` de ese `flush()`), `track` no registra y no se envía nada más. Tras un 429, los eventos de ese envío se quedan en la cola (con el mismo límite de 1000, se descartan antes los más antiguos) y no cuentan como entregados ni como fallidos; hasta que pase la espera (`Retry-After` más hasta 1 segundo, o una al azar que crece con cada 429 seguido, nunca más de unos 5 minutos), `flush()` devuelve ceros sin enviar. El módulo no crea temporizadores: salen con el primer `flush()` posterior a la espera. Si antes el proceso termina o la función no se vuelve a invocar, se pierden.
 
 ### Reintentos sin duplicar
 
