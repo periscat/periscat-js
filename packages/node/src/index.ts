@@ -118,7 +118,7 @@ function build(options: NodeOptions): PeriscatNode {
   transport.onStop = () => {
     discarded = queue.length
     queue = []
-    warn('sending stopped by the server')
+    warn('sending stopped: key rejected or stopped by the server')
   }
 
   const make = (ev: object): PeriscatEvent | undefined => {
