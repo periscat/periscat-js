@@ -635,6 +635,16 @@ describe('429', () => {
     expect([sent[0], sent[49], sent[50], sent.at(-1)]).toEqual(['old50', 'old99', 'new0', 'new949'])
   })
 
+  it('a flush with everything held back does not end the short mode', async () => {
+    // 1: down (two attempts). 2: the short attempt of the next flush gets a 429. Then silence.
+    const calls = fakeService((n) => (n <= 2 ? { status: 503 } : n === 3 ? { status: 429 } : undefined))
+    const node = createPeriscat({ key: KEY })
+    await flushOne(node)
+    await flushOne(node)
+    expect((await flushOne(node)).ms).toBe(500)
+    expect(calls).toHaveLength(4)
+  })
+
   it('does not put the client in the short mode', async () => {
     const calls = fakeService((n) => (n === 1 ? { status: 429 } : undefined))
     const node = createPeriscat({ key: KEY })

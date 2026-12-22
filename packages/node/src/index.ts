@@ -199,7 +199,7 @@ function build(options: NodeOptions): PeriscatNode {
     // a short attempt that fails does not extend the window: a slow service would never get a full one again
     if (total.failed) {
       if (!short) shortUntil = Date.now() + SHORT_WINDOW_MS
-    } else if (events.length) shortUntil = 0
+    } else if (total.accepted + total.rejected) shortUntil = 0 // not when everything was held back
     if (total.failed) warn(`${total.failed} event(s) could not be delivered and were dropped`)
     return total
   }
