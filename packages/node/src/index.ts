@@ -97,13 +97,14 @@ function build(options: NodeOptions): PeriscatNode {
     mode: 'secret',
     sdk: { name: '@periscat/node', version: __SDK_VERSION__ },
     fetch: (input, init) => globalThis.fetch(input, init),
-    sleep: () => new Promise((resolve) => setTimeout(resolve, RETRY_WAIT_MS)), // the single retry waits a fixed time
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    waitMs: RETRY_WAIT_MS, // the single retry waits a fixed time
     now: () => new Date(),
     timeoutMs: typeof timeout === 'number' && timeout > 0 ? Math.min(timeout, MAX_TIMER_MS) : TIMEOUT_MS,
   }
 
   let queue: PeriscatEvent[] = []
-  let shortUntil = 0 // after a flush with failures, flushes make one short attempt until this time
+  let shortUntil = 0 // after a full flush with failures, flushes make one short attempt until this time
   let overflowed = false // the overflow warning is printed once per fill
   const inProgress = new Set<Promise<unknown>>()
 
@@ -176,8 +177,10 @@ function build(options: NodeOptions): PeriscatNode {
       total.rejected += r.rejected
       total.failed += r.failed
     }
-    if (total.failed) shortUntil = Date.now() + SHORT_WINDOW_MS
-    else if (events.length) shortUntil = 0
+    // a short attempt that fails does not extend the window: a slow service would never get a full one again
+    if (total.failed) {
+      if (!short) shortUntil = Date.now() + SHORT_WINDOW_MS
+    } else if (events.length) shortUntil = 0
     if (total.failed) warn(`${total.failed} event(s) could not be delivered and were dropped`)
     return total
   }
