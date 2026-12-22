@@ -458,3 +458,14 @@ describe('jitter', () => {
     expect(sleeps).toEqual([100])
   })
 })
+
+describe('format version', () => {
+  it('sends v 1, ignores unknown response fields and does not retry a 400 for the version', async () => {
+    const ok = make(async () => reply(202, { accepted: 2, rejected: [], v: 2, later: true }))
+    expect(await sendBatch(ok.t, events)).toEqual({ accepted: 2, rejected: 0, failed: 0 })
+    expect(bodyOf(ok.fetch).v).toBe(1)
+    const unknown = make(async () => reply(400))
+    expect(await sendBatch(unknown.t, events)).toEqual({ accepted: 0, rejected: 0, failed: 2 })
+    expect(unknown.fetch).toHaveBeenCalledTimes(1)
+  })
+})
