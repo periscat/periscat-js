@@ -1,11 +1,13 @@
 // Checks what would be published: packs each package and inspects the tarball, then installs it
 // (scripts disabled) in a throwaway project and compiles it as ESM and CJS.
+// With a folder argument it packs nothing and checks the tarballs already in that folder (the ones a release uploads),
+// which must hold nothing else: `node scripts/check-package.mjs release`.
 // Run after `pnpm build`. Works on Windows and Linux; uses the OS temp folder and removes it.
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gunzipSync } from 'node:zlib'
 
@@ -169,17 +171,33 @@ function install(name, tarball, tmp) {
   return { dir, problems: [] }
 }
 
+// the tarball of a package: the one already in `given`, or a fresh pack
+function tarballOf(name, given, tmp) {
+  const pkgDir = join(root, 'packages', name)
+  if (given) {
+    const { version } = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8'))
+    return join(given, `periscat-${name}-${version}.tgz`)
+  }
+  const packed = join(tmp, name)
+  mkdirSync(packed)
+  const [{ filename }] = JSON.parse(run('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', packed], pkgDir))
+  return join(packed, filename)
+}
+
 function main() {
   const rootLicense = readFileSync(join(root, 'LICENSE'), 'utf8')
   const tmp = mkdtempSync(join(tmpdir(), 'periscat-check-'))
   const problems = []
+  const given = process.argv[2] === undefined ? undefined : resolve(process.argv[2])
+  const expected = []
   try {
     for (const name of ['web', 'node']) {
-      const pkgDir = join(root, 'packages', name)
-      const packed = join(tmp, name)
-      mkdirSync(packed)
-      const [{ filename }] = JSON.parse(run('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', packed], pkgDir))
-      const tarball = join(packed, filename)
+      const tarball = tarballOf(name, given, tmp)
+      expected.push(basename(tarball))
+      if (!existsSync(tarball)) {
+        problems.push(`${name}: no ${basename(tarball)} in ${given}`)
+        continue
+      }
       const found = inspect(name, readTarball(tarball), rootLicense)
       problems.push(...found.problems)
       if (found.problems.length) continue // do not install a package that is already wrong
@@ -195,6 +213,9 @@ function main() {
         problems.push(...compile(dir, `${i}-cjs`, lib, ['cjs.cts']).map((p) => `${where} as CJS: ${p}`))
       })
       console.log(`${name}: ${found.manifest.name}@${found.manifest.version} checked`)
+    }
+    for (const file of given ? readdirSync(given) : []) {
+      if (!expected.includes(file)) problems.push(`unexpected file next to the tarballs: ${file}`)
     }
   } finally {
     rmSync(tmp, { recursive: true, force: true })

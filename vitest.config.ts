@@ -6,5 +6,5 @@ if (version('web') !== version('node')) throw new Error('web and node must have 
 
 export default defineConfig({
   define: { __SDK_VERSION__: JSON.stringify(version('web')) },
-  test: { include: ['packages/*/src/**/*.test.ts'] },
+  test: { include: ['packages/*/src/**/*.test.ts', 'scripts/**/*.test.ts'] },
 })
