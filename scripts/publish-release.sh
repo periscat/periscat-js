@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Publishes the release artifact, which must hold exactly periscat-web-<version>.tgz and periscat-node-<version>.tgz.
-# and each tarball must say it is @periscat/<pkg> at <version>. Anything else stops the release before anything is published. Run this from a checkout of the tag, never
-# from the artifact: what the build job uploaded is data and none of it is executed.
+# Publishes the release artifact. It must hold exactly periscat-web-<version>.tgz and
+# periscat-node-<version>.tgz, and each tarball must say it is @periscat/<pkg> at <version>.
+# Anything else stops the release before anything is published. Run this from a checkout
+# of the tag, never from the artifact: what the build job uploaded is data, never executed.
 # Usage: scripts/publish-release.sh release 0.1.0
 set -euo pipefail
 
