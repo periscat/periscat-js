@@ -9,7 +9,7 @@ Dos paquetes pequeños que envían eventos de uso a Periscat: qué pantallas y f
 | Paquete | Dónde corre | Requisitos |
 | --- | --- | --- |
 | `@periscat/web` | Navegador | Navegador con `fetch` y `crypto.randomUUID`, que solo existe en contextos seguros (HTTPS o `localhost`). Pesa menos de 5 KB comprimido con gzip. |
-| `@periscat/node` | Servidor, funciones Lambda | Node.js 20 o superior. |
+| `@periscat/node` | Servidores y funciones serverless | Node.js 20 o superior. |
 
 Ninguno tiene dependencias en ejecución ni scripts de instalación. Incluyen tipos de TypeScript y se publican para ESM y CommonJS.
 
@@ -296,9 +296,9 @@ Si tu página define `Content-Security-Policy`, permite el destino de los evento
 
 ## Servidor
 
-### Función Lambda
+### Función serverless
 
-<!-- example: examples/node.ts#lambda -->
+<!-- example: examples/node.ts#handler -->
 ```ts
 import { createPeriscat } from '@periscat/node'
 
@@ -319,7 +319,7 @@ export async function handler(event: { userId: string; accountId: string }) {
 }
 ```
 
-Crea el cliente fuera del manejador para reutilizarlo entre invocaciones. `track` solo encola; no envía nada hasta `flush()`. Espera `await periscat.flush()` antes de responder: una función Lambda puede congelarse en cuanto responde, y lo que siga en la cola se perdería.
+Crea el cliente fuera del manejador para reutilizarlo entre invocaciones. `track` solo encola; no envía nada hasta `flush()`. Espera `await periscat.flush()` antes de responder: una función serverless puede congelarse en cuanto responde, y lo que siga en la cola se perdería.
 
 `flush()` nunca lanza ni rechaza. Devuelve cuántos eventos tuvo cada destino:
 
@@ -331,7 +331,7 @@ Crea el cliente fuera del manejador para reutilizarlo entre invocaciones. `track
 
 Los eventos fallidos no se vuelven a intentar en el siguiente `flush()`. `timeoutMs` (2000 ms por omisión) es el tiempo total de un `flush()`: incluye el primer intento, la espera (al azar, de hasta 200 ms) y el reintento. Ante un error de red, una respuesta 5xx o una 408 se reintenta una vez tras esa espera, solo si queda tiempo dentro de ese total. Si hay más de un lote (hasta 50 eventos o 200 KB cada uno), se envían en paralelo y comparten ese tiempo. Después de un `flush()` normal con eventos fallidos, durante los siguientes 30 segundos cada `flush()` hace un solo intento de a lo sumo 500 ms, sin reintento. Los fallos dentro de ese estado no alargan los 30 segundos: al cumplirse, el siguiente `flush()` vuelve a tener todo el tiempo, así que un servicio lento pero sano se recupera. Un `flush()` en que todo se entrega termina ese estado antes. La cola guarda hasta 1000 eventos; al llenarse se descartan los más antiguos, y con `debug: true` se avisa una vez por cada llenado.
 
-**Peor caso con el servicio caído:** el primer `flush()` tarda hasta `timeoutMs` (2 segundos por omisión) y los siguientes, hasta 500 ms durante 30 segundos. Mientras el servicio siga caído, una vez cada 30 segundos vuelve a haber un `flush()` que tarda hasta `timeoutMs` completo. Mantén `timeoutMs` y el tiempo que tu función dedica a `flush()` por debajo del tiempo límite de la función Lambda, con margen para lo que haga después del `flush()`.
+**Peor caso con el servicio caído:** el primer `flush()` tarda hasta `timeoutMs` (2 segundos por omisión) y los siguientes, hasta 500 ms durante 30 segundos. Mientras el servicio siga caído, una vez cada 30 segundos vuelve a haber un `flush()` que tarda hasta `timeoutMs` completo. Mantén `timeoutMs` y el tiempo que tu función dedica a `flush()` por debajo del tiempo límite de la función, con margen para lo que haga después del `flush()`.
 
 Opciones: `key`, `host`, `appVersion` y `debug` significan lo mismo que en el navegador. `timeoutMs` solo existe en el servidor; el navegador espera hasta 10 segundos por intento y no se puede cambiar. Con `debug: true`, un `userId`, `accountId` o `id` inválido imprime un aviso sin mostrar el valor. Con `actor: 'system'` marcas los eventos que no hizo una persona directamente (tareas programadas, webhooks); por omisión es `'user'`.
 

@@ -9,7 +9,7 @@ Two small packages that send usage events to Periscat: which screens and feature
 | Package | Where it runs | Requirements |
 | --- | --- | --- |
 | `@periscat/web` | Browser | A browser with `fetch` and `crypto.randomUUID`, which exists only in secure contexts (HTTPS or `localhost`). Under 5 KB gzipped. |
-| `@periscat/node` | Servers, Lambda functions | Node.js 20 or later. |
+| `@periscat/node` | Servers, serverless functions | Node.js 20 or later. |
 
 Neither has runtime dependencies or install scripts. Both ship TypeScript types and are published for ESM and CommonJS.
 
@@ -296,9 +296,9 @@ If your page sets `Content-Security-Policy`, allow the events' destination in `c
 
 ## Server
 
-### Lambda function
+### Serverless function
 
-<!-- example: examples/node.ts#lambda -->
+<!-- example: examples/node.ts#handler -->
 ```ts
 import { createPeriscat } from '@periscat/node'
 
@@ -319,7 +319,7 @@ export async function handler(event: { userId: string; accountId: string }) {
 }
 ```
 
-Create the client outside the handler so it is reused between invocations. `track` only queues; nothing is sent until `flush()`. Wait for `await periscat.flush()` before responding: a Lambda function can be frozen as soon as it responds, and whatever is still in the queue would be lost.
+Create the client outside the handler so it is reused between invocations. `track` only queues; nothing is sent until `flush()`. Wait for `await periscat.flush()` before responding: a serverless function can be frozen as soon as it responds, and whatever is still in the queue would be lost.
 
 `flush()` never throws or rejects. It returns how many events ended up in each outcome:
 
@@ -331,7 +331,7 @@ Create the client outside the handler so it is reused between invocations. `trac
 
 Failed events are not retried on the next `flush()`. `timeoutMs` (2000 ms by default) is the total time of one `flush()`: it covers the first attempt, the wait (random, up to 200 ms) and the retry. After a network error, a 5xx or a 408 response it is retried once after that wait, only if there is time left inside that total. If there is more than one batch (up to 50 events or 200 KB each), they are sent in parallel and share that time. After a normal `flush()` with failed events, for the next 30 seconds each `flush()` makes a single attempt of at most 500 ms, with no retry. Failures in that state do not extend the 30 seconds: once they pass, the next `flush()` gets the full time again, so a slow but healthy service recovers. A `flush()` that delivers everything ends that state earlier. The queue holds up to 1000 events; when it is full the oldest are dropped, and with `debug: true` a warning is printed once per fill.
 
-**Worst case with the service down:** the first `flush()` takes up to `timeoutMs` (2 seconds by default) and the following ones up to 500 ms for 30 seconds. While the service stays down, a `flush()` that takes up to the full `timeoutMs` happens again once every 30 seconds. Keep `timeoutMs`, and the time your function spends on `flush()`, below the Lambda function's timeout, leaving margin for whatever it does after the `flush()`.
+**Worst case with the service down:** the first `flush()` takes up to `timeoutMs` (2 seconds by default) and the following ones up to 500 ms for 30 seconds. While the service stays down, a `flush()` that takes up to the full `timeoutMs` happens again once every 30 seconds. Keep `timeoutMs`, and the time your function spends on `flush()`, below the function's timeout, leaving margin for whatever it does after the `flush()`.
 
 Options: `key`, `host`, `appVersion` and `debug` mean the same as in the browser. `timeoutMs` exists only on the server; the browser waits up to 10 seconds per attempt and this cannot be changed. With `debug: true`, an invalid `userId`, `accountId` or `id` prints a warning without the value. `actor: 'system'` marks events that no person did directly (scheduled jobs, webhooks); the default is `'user'`.
 
