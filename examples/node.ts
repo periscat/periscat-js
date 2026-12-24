@@ -1,4 +1,4 @@
-// #region lambda
+// #region handler
 import { createPeriscat } from '@periscat/node'
 
 const periscat = createPeriscat({ key: process.env.PERISCAT_SECRET_KEY })

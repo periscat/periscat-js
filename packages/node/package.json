@@ -10,7 +10,6 @@
     "events",
     "node",
     "server",
-    "lambda",
     "serverless"
   ],
   "homepage": "https://github.com/periscat/periscat-js#readme",

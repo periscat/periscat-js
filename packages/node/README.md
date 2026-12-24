@@ -4,15 +4,15 @@
 >
 > **Pre-release (0.1.0).** The Periscat service is not open to the public yet: a key is required and there is no public sign-up for now. Without a key, this package does nothing.
 
-SDK de Periscat para servidores y funciones Lambda. Sin dependencias; requiere Node.js 20 o superior. Usa la llave secreta (`psc_sec_`) desde una variable de entorno, nunca en el código, y espera `flush()` antes de responder.
+SDK de Periscat para servidores y funciones serverless. Sin dependencias; requiere Node.js 20 o superior. Usa la llave secreta (`psc_sec_`) desde una variable de entorno, nunca en el código, y espera `flush()` antes de responder.
 
-Periscat SDK for servers and Lambda functions. No dependencies; requires Node.js 20 or later. Use the secret key (`psc_sec_`) from an environment variable, never in code, and await `flush()` before responding.
+Periscat SDK for servers and serverless functions. No dependencies; requires Node.js 20 or later. Use the secret key (`psc_sec_`) from an environment variable, never in code, and await `flush()` before responding.
 
 ```sh
 npm install @periscat/node
 ```
 
-<!-- example: examples/node.ts#lambda -->
+<!-- example: examples/node.ts#handler -->
 ```ts
 import { createPeriscat } from '@periscat/node'
 
